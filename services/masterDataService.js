@@ -502,6 +502,65 @@ async function publishRecord(pool, entityType, id, body, req) {
   return getRecordById(pool, entityType, id);
 }
 
+async function assertBulkPublishDraftRecord(pool, entityType, id) {
+  const existing = await pool.query(
+    `SELECT id, version_status FROM md_records WHERE entity_type = $1 AND id = $2 AND is_deleted = FALSE`,
+    [entityType, id]
+  );
+
+  if (!existing.rows.length) {
+    const error = new Error("Record not found");
+    error.status = 404;
+    throw error;
+  }
+
+  const { version_status: versionStatus } = existing.rows[0];
+
+  if (versionStatus !== "Draft") {
+    const error = new Error(
+      `Bulk publish requires Draft status; record is ${versionStatus}`
+    );
+    error.status = 422;
+    throw error;
+  }
+}
+
+async function bulkPublishRecords(pool, entityType, ids, body, req) {
+  if (!Array.isArray(ids) || !ids.length) {
+    const error = new Error("At least one record id is required");
+    error.status = 400;
+    throw error;
+  }
+
+  const uniqueIds = [...new Set(ids.map((id) => String(id).trim()).filter(Boolean))];
+  const reason = body?.reason || "Bulk publish";
+
+  const succeeded = [];
+  const failed = [];
+
+  for (const id of uniqueIds) {
+    try {
+      await assertBulkPublishDraftRecord(pool, entityType, id);
+      const record = await publishRecord(pool, entityType, id, { reason }, req);
+      succeeded.push({ id, record });
+    } catch (error) {
+      failed.push({
+        id,
+        message: error.message || "Publish failed"
+      });
+    }
+  }
+
+  return {
+    entityType,
+    requested: uniqueIds.length,
+    succeeded,
+    failed,
+    publishedCount: succeeded.length,
+    failedCount: failed.length
+  };
+}
+
 async function archiveRecord(pool, entityType, id, body, req) {
   const user = userContext(req);
   const existing = await pool.query(
@@ -730,6 +789,7 @@ module.exports = {
   createRecord,
   updateRecord,
   publishRecord,
+  bulkPublishRecords,
   archiveRecord,
   rollbackRecord,
   deleteRecord,

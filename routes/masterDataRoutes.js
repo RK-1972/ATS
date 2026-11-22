@@ -169,6 +169,24 @@ function registerMasterDataRoutes(app, pool, verifyToken, verifyAdmin) {
     }
   });
 
+  app.post("/api/v1/master/:entityType/bulk-publish", guard, async (req, res) => {
+    try {
+      const entityType = masterDataService.resolveEntityType(req.params.entityType);
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      const result = await masterDataService.bulkPublishRecords(
+        pool,
+        entityType,
+        ids,
+        req.body || {},
+        req
+      );
+      const masterData = await masterDataService.buildMasterDataBundle(pool);
+      res.json({ ...result, masterData });
+    } catch (error) {
+      handleError(res, error);
+    }
+  });
+
   app.post("/api/v1/master/:entityType/:id/publish", guard, async (req, res) => {
     try {
       const entityType = masterDataService.resolveEntityType(req.params.entityType);
