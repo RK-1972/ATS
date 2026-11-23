@@ -903,7 +903,7 @@ function createCandidatePortalProfileService(pool, parserDeps) {
     }
 
     const validationErrors = validateProfilePayload(profileInput, {
-      requirePan: true
+      requirePan: false
     });
 
     if (Object.keys(validationErrors).length > 0) {
@@ -920,14 +920,56 @@ function createCandidatePortalProfileService(pool, parserDeps) {
     try {
       await client.query("BEGIN");
 
+      const effectiveEmail = String(
+        profileInput.email ||
+          profileInput.email_id ||
+          candidate.email_id ||
+          ""
+      ).trim();
+      const effectiveMobile = String(
+        profileInput.mobile ||
+          profileInput.mobile_number ||
+          candidate.mobile_number ||
+          ""
+      ).trim();
+
       const normalizedPan = candidateRegistrationValidation.normalizePan(
         profileInput.pan_number || profileInput.pan
       );
 
+      const draftLockKeys = [];
+
+      const emailLockKey =
+        candidateRegistrationValidation.normalizeEmail(effectiveEmail);
+
+      if (emailLockKey) {
+        draftLockKeys.push(`portal-draft-email:${emailLockKey}`);
+      }
+
+      const mobileLockKey =
+        candidateRegistrationValidation.normalizeMobileDigits(effectiveMobile);
+
+      if (mobileLockKey) {
+        draftLockKeys.push(`portal-draft-mobile:${mobileLockKey}`);
+      }
+
+      if (normalizedPan) {
+        draftLockKeys.push(`portal-draft-pan:${normalizedPan}`);
+      }
+
+      for (const lockKey of draftLockKeys) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          lockKey
+        ]);
+      }
+
       try {
-        await candidateRegistrationValidation.assertNoDuplicateRegisteredPan(
+        await candidateRegistrationValidation.assertNoDuplicateRegisteredContact(
           client,
-          normalizedPan,
+          {
+            email_id: effectiveEmail,
+            mobile_number: effectiveMobile
+          },
           candidateId
         );
       } catch (duplicateError) {
@@ -938,6 +980,37 @@ function createCandidatePortalProfileService(pool, parserDeps) {
           message: duplicateError.message,
           code: duplicateError.code || undefined
         };
+      }
+
+      if (normalizedPan) {
+        const panFormatCheck =
+          candidateRegistrationValidation.validatePanFormat(normalizedPan);
+
+        if (!panFormatCheck.valid) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            status: 400,
+            message: panFormatCheck.message,
+            errors: { pan_number: panFormatCheck.message }
+          };
+        }
+
+        try {
+          await candidateRegistrationValidation.assertNoDuplicateRegisteredPan(
+            client,
+            normalizedPan,
+            candidateId
+          );
+        } catch (duplicateError) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            status: duplicateError.status || 409,
+            message: duplicateError.message,
+            code: duplicateError.code || undefined
+          };
+        }
       }
 
       const updateResult = await client.query(

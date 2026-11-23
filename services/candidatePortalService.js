@@ -8,6 +8,7 @@ const {
   createPortalDraftCandidate,
   findCandidateByEmail
 } = require("./candidateDraftService");
+const candidateRegistrationValidation = require("./candidateRegistrationValidation");
 
 const EMAIL_REGEX =
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -260,10 +261,53 @@ function createCandidatePortalService(pool) {
     try {
       await client.query("BEGIN");
 
+      const portalLockKeys = [];
+
+      if (emailId) {
+        portalLockKeys.push(`portal-reg-email:${emailId}`);
+      }
+
+      const portalMobileKey =
+        candidateRegistrationValidation.normalizeMobileDigits(mobileNumber);
+
+      if (portalMobileKey) {
+        portalLockKeys.push(`portal-reg-mobile:${portalMobileKey}`);
+      }
+
+      for (const lockKey of portalLockKeys) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          lockKey
+        ]);
+      }
+
       let candidateRecord = await findCandidateByEmail(client, emailId, {
         forUpdate: true
       });
       let linkedExistingCandidate = false;
+
+      const linkedRegisteredCandidate =
+        candidateRecord &&
+        candidateRegistrationValidation.isRegisteredStatus(
+          candidateRecord.candidate_status
+        );
+
+      if (!linkedRegisteredCandidate) {
+        try {
+          await candidateRegistrationValidation.assertNoDuplicateRegisteredContact(
+            client,
+            { email_id: emailId, mobile_number: mobileNumber },
+            candidateRecord ? candidateRecord.candidate_id : null
+          );
+        } catch (duplicateError) {
+          await client.query("ROLLBACK");
+          return {
+            ok: false,
+            status: duplicateError.status || 409,
+            message: duplicateError.message,
+            code: duplicateError.code || undefined
+          };
+        }
+      }
 
       if (candidateRecord) {
         linkedExistingCandidate = true;

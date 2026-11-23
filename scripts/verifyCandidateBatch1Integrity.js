@@ -35,6 +35,13 @@ async function main() {
     pass("PAN format validation");
   }
 
+  const panOptional = candidateRegistrationValidation.validatePanFormat("");
+  if (!panOptional.valid || panOptional.pan !== null) {
+    fail("PAN is optional for registration", JSON.stringify(panOptional));
+  } else {
+    pass("PAN optional at registration (blank allowed)");
+  }
+
   const contactErrors = candidateRegistrationValidation.validateRegisteredContactFields({
     email_id: "",
     mobile_number: ""

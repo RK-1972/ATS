@@ -1206,19 +1206,6 @@ app.post(
             message: panFormatCheck.message
           });
         }
-
-        try {
-          await candidateRegistrationValidation.assertNoDuplicateRegisteredPan(
-            pool,
-            normalizedPan
-          );
-        } catch (duplicateError) {
-          return res.status(duplicateError.status || 409).json({
-            success: false,
-            message: duplicateError.message,
-            code: duplicateError.code || undefined
-          });
-        }
       }
 
       if (
@@ -1255,6 +1242,51 @@ app.post(
 
       try {
         await client.query("BEGIN");
+
+        if (
+          candidateRegistrationValidation.isRegisteredStatus(targetStatus)
+        ) {
+          const registrationLockKeys = [];
+
+          const emailLockKey =
+            candidateRegistrationValidation.normalizeEmail(email_id);
+
+          if (emailLockKey) {
+            registrationLockKeys.push(`reg-email:${emailLockKey}`);
+          }
+
+          const mobileLockKey =
+            candidateRegistrationValidation.normalizeMobileDigits(
+              mobile_number
+            );
+
+          if (mobileLockKey) {
+            registrationLockKeys.push(`reg-mobile:${mobileLockKey}`);
+          }
+
+          if (normalizedPan) {
+            registrationLockKeys.push(`reg-pan:${normalizedPan}`);
+          }
+
+          for (const lockKey of registrationLockKeys) {
+            await client.query(
+              "SELECT pg_advisory_xact_lock(hashtext($1))",
+              [lockKey]
+            );
+          }
+
+          await candidateRegistrationValidation.assertNoDuplicateRegisteredContact(
+            client,
+            { email_id, mobile_number }
+          );
+
+          if (normalizedPan) {
+            await candidateRegistrationValidation.assertNoDuplicateRegisteredPan(
+              client,
+              normalizedPan
+            );
+          }
+        }
 
         const candidateCode = await allocateNextCandidateCode(client);
 
@@ -1915,22 +1947,6 @@ app.put(
           });
         }
 
-        try {
-          await candidateRegistrationValidation.assertNoDuplicateRegisteredPan(
-            pool,
-            panForUpdate ||
-              candidateRegistrationValidation.normalizePan(
-                req.body.pan_number
-              ),
-            candidateId
-          );
-        } catch (duplicateError) {
-          return res.status(duplicateError.status || 409).json({
-            success: false,
-            message: duplicateError.message,
-            code: duplicateError.code || undefined
-          });
-        }
       } else if (
         candidateRegistrationValidation.isRegisteredStatus(
           existing.candidate_status
@@ -1940,7 +1956,84 @@ app.put(
         // assertPanImmutable already enforced above.
       }
 
-      const result = await pool.query(
+      const registrationEmail = resolveField("email_id");
+      const registrationMobile = resolveField("mobile_number");
+      let registrationClient = null;
+
+      const registrationPanForDuplicateCheck =
+        panForUpdate ||
+        candidateRegistrationValidation.normalizePan(
+          hasBodyField("pan_number")
+            ? req.body.pan_number
+            : existing.pan_number
+        );
+
+      if (isDraftRegistration) {
+        registrationClient = await pool.connect();
+        await registrationClient.query("BEGIN");
+
+        const registrationLockKeys = [];
+
+        const emailLockKey =
+          candidateRegistrationValidation.normalizeEmail(registrationEmail);
+
+        if (emailLockKey) {
+          registrationLockKeys.push(`reg-email:${emailLockKey}`);
+        }
+
+        const mobileLockKey =
+          candidateRegistrationValidation.normalizeMobileDigits(
+            registrationMobile
+          );
+
+        if (mobileLockKey) {
+          registrationLockKeys.push(`reg-mobile:${mobileLockKey}`);
+        }
+
+        if (registrationPanForDuplicateCheck) {
+          registrationLockKeys.push(
+            `reg-pan:${registrationPanForDuplicateCheck}`
+          );
+        }
+
+        for (const lockKey of registrationLockKeys) {
+          await registrationClient.query(
+            "SELECT pg_advisory_xact_lock(hashtext($1))",
+            [lockKey]
+          );
+        }
+
+        try {
+          await candidateRegistrationValidation.assertNoDuplicateRegisteredContact(
+            registrationClient,
+            {
+              email_id: registrationEmail,
+              mobile_number: registrationMobile
+            },
+            candidateId
+          );
+
+          if (registrationPanForDuplicateCheck) {
+            await candidateRegistrationValidation.assertNoDuplicateRegisteredPan(
+              registrationClient,
+              registrationPanForDuplicateCheck,
+              candidateId
+            );
+          }
+        } catch (duplicateError) {
+          await registrationClient.query("ROLLBACK");
+          registrationClient.release();
+          return res.status(duplicateError.status || 409).json({
+            success: false,
+            message: duplicateError.message,
+            code: duplicateError.code || undefined
+          });
+        }
+      }
+
+      const updateQueryable = registrationClient || pool;
+
+      const result = await updateQueryable.query(
 
         `
 
@@ -2050,6 +2143,12 @@ RETURNING *
 ]
 
       );
+
+      if (registrationClient) {
+        await registrationClient.query("COMMIT");
+        registrationClient.release();
+        registrationClient = null;
+      }
 
       let addressLine = null;
 
