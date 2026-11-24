@@ -251,7 +251,9 @@ function mergeOfferLetterForBreakup(salaryBreakup, offeredCtc) {
       candidate_name: "Verification Candidate",
       position_title: "Verification Role",
       offered_ctc: offeredCtc,
-      valid_until: "2026-07-01"
+      created_on: "2026-06-01T00:00:00.000Z",
+      expected_joining_date: "2026-07-01",
+      valid_until: "2026-08-01"
     },
     organizationRow: { organization_name: "IGS Engineering Quality" },
     salaryBreakup

@@ -9,7 +9,6 @@ const cors = require("cors");
 const multer = require("multer");
 const { Pool } = require("pg");
 const {
-  S3Client,
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
@@ -626,16 +625,14 @@ pool.connect()
 // Cloudflare R2 Configuration
 // =====================================================
 
-const r2Client = new S3Client({
-  region: "auto",
-  endpoint: process.env.R2_ENDPOINT,
-  credentials: {
-    accessKeyId: process.env.R2_ACCESS_KEY_ID,
-    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
-  },
-});
+const {
+  createObjectStorageClient,
+  getObjectStorageBucket
+} = require("./services/objectStorageClient");
 
-const bucketName = process.env.R2_BUCKET;
+const r2Client = createObjectStorageClient();
+
+const bucketName = getObjectStorageBucket();
 
 async function initializeR2() {
   try {

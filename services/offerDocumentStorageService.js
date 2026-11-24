@@ -1,18 +1,15 @@
-const { S3Client, PutObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
+const { PutObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
+const {
+  createObjectStorageClient,
+  getObjectStorageBucket
+} = require("./objectStorageClient");
 
 const PDF_MIME = "application/pdf";
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 function createR2Client() {
-  return new S3Client({
-    region: "auto",
-    endpoint: process.env.R2_ENDPOINT,
-    credentials: {
-      accessKeyId: process.env.R2_ACCESS_KEY_ID,
-      secretAccessKey: process.env.R2_SECRET_ACCESS_KEY
-    }
-  });
+  return createObjectStorageClient();
 }
 
 async function streamToBuffer(stream) {
@@ -30,7 +27,7 @@ async function storeOfferLetterDocx(buffer, offerId) {
 
   await createR2Client().send(
     new PutObjectCommand({
-      Bucket: process.env.R2_BUCKET,
+      Bucket: getObjectStorageBucket(),
       Key: objectKey,
       Body: buffer,
       ContentType: DOCX_MIME
@@ -45,7 +42,7 @@ async function storeOfferLetterPdf(buffer, offerId) {
 
   await createR2Client().send(
     new PutObjectCommand({
-      Bucket: process.env.R2_BUCKET,
+      Bucket: getObjectStorageBucket(),
       Key: objectKey,
       Body: buffer,
       ContentType: PDF_MIME
@@ -58,7 +55,7 @@ async function storeOfferLetterPdf(buffer, offerId) {
 async function downloadOfferLetterDocx(objectKey) {
   const response = await createR2Client().send(
     new GetObjectCommand({
-      Bucket: process.env.R2_BUCKET,
+      Bucket: getObjectStorageBucket(),
       Key: objectKey
     })
   );
@@ -72,7 +69,7 @@ async function downloadOfferLetterDocx(objectKey) {
 async function downloadOfferLetterPdf(objectKey) {
   const response = await createR2Client().send(
     new GetObjectCommand({
-      Bucket: process.env.R2_BUCKET,
+      Bucket: getObjectStorageBucket(),
       Key: objectKey
     })
   );

@@ -7,6 +7,8 @@ const compensationLetterBridgeService = require("./compensationLetterBridgeServi
 const offerTemplateMergeService = require("./offerTemplateMergeService");
 const pdfGenerationService = require("./pdfGenerationService");
 const offerDocumentStorageService = require("./offerDocumentStorageService");
+const offerLegalEntityService = require("./offerLegalEntityService");
+const offerLetterBrandingService = require("./offerLetterBrandingService");
 const { userContext } = require("./enterpriseAuditService");
 
 function getAssertOfferReadAccess() {
@@ -52,6 +54,7 @@ async function findOfferContext(pool, offerId) {
        o.hiring_manager,
        o.recruiter_id,
        o.valid_until,
+       o.created_on,
        o.expected_joining_date,
        o.variable_pay,
        o.variable_pay_frequency,
@@ -60,6 +63,7 @@ async function findOfferContext(pool, offerId) {
        o.offer_status,
        o.requisition_code,
        o.location,
+       o.legal_entity_record_id,
        c.email_id AS candidate_email,
        u.full_name AS recruiter_name
      FROM om_offers o
@@ -72,10 +76,15 @@ async function findOfferContext(pool, offerId) {
   return result.rows[0] || null;
 }
 
-async function findOrganizationContext() {
-  return {
-    organization_name: "IGS Engineering Quality"
-  };
+async function findOrganizationContext(pool, offerRow) {
+  if (!pool || !offerRow) {
+    return offerLegalEntityService.legacyOrganizationContext();
+  }
+
+  return offerLegalEntityService.resolveOrganizationContextForOfferGeneration(
+    pool,
+    offerRow
+  );
 }
 
 function mapOfferLetterDocuments(rows) {
@@ -189,13 +198,23 @@ async function generateOfferLetterDocument(pool, offerId, req) {
         status: "Awaiting Letter"
       });
     }
-    const organizationRow = await findOrganizationContext();
+    const organizationRow = await findOrganizationContext(pool, offerRow);
 
-    const mergedDocxBuffer = offerTemplateMergeService.mergeOfferLetterTemplate({
+    let mergedDocxBuffer = offerTemplateMergeService.mergeOfferLetterTemplate({
       offerRow,
       organizationRow,
       salaryBreakup: persistedCompensation.salaryBreakup
     });
+
+    const logoBuffer =
+      organizationRow.source === "offer-legal-entity"
+        ? await offerLegalEntityService.downloadEntityLogoBuffer(organizationRow)
+        : null;
+
+    mergedDocxBuffer = offerLetterBrandingService.applyOfferLetterBranding(
+      mergedDocxBuffer,
+      { logoBuffer }
+    );
 
     const pdfBuffer = await pdfGenerationService.generatePdfFromDocx(mergedDocxBuffer);
 

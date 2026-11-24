@@ -686,6 +686,24 @@ async function rollbackRecord(pool, entityType, id, body, req) {
 async function deleteRecord(pool, entityType, id, req) {
   const user = userContext(req);
 
+  if (entityType === "legal_entities") {
+    const reference = await pool.query(
+      `SELECT offer_id
+       FROM om_offers
+       WHERE legal_entity_record_id = $1
+       LIMIT 1`,
+      [id]
+    );
+
+    if (reference.rows.length) {
+      const error = new Error(
+        "This Legal Entity cannot be deleted because it is referenced by one or more offers."
+      );
+      error.status = 409;
+      throw error;
+    }
+  }
+
   const result = await pool.query(
     `UPDATE md_records SET is_deleted = TRUE, modified_by = $1, modified_on = NOW()
      WHERE entity_type = $2 AND id = $3 AND is_deleted = FALSE

@@ -1,4 +1,5 @@
 const offerManagementService = require("../services/offerManagementService");
+const offerLegalEntityService = require("../services/offerLegalEntityService");
 const {
   adminReleaseOfferToTalentPool
 } = require("../services/offerAdminTalentPoolReleaseService");
@@ -31,6 +32,21 @@ function registerOfferRoutes(app, pool, verifyToken, verifyAdmin) {
     try {
       const bundle = await offerManagementService.getOfferBundle(pool, req);
       res.json(bundle);
+    } catch (error) {
+      handleError(res, error);
+    }
+  });
+
+  app.get("/api/v1/offers/legal-entities/eligible", offerGuard, async (req, res) => {
+    try {
+      const rows =
+        await offerLegalEntityService.listEligibleLegalEntitiesForOffers(pool);
+
+      res.json({
+        success: true,
+        message: "Eligible legal entities for offer creation.",
+        data: rows
+      });
     } catch (error) {
       handleError(res, error);
     }

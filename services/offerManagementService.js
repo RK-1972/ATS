@@ -5,6 +5,7 @@ const taskService = require("./taskService");
 const approvalRouteResolverService = require("./approvalRouteResolverService");
 const approvalRouteRepository = require("../repositories/approvalRouteRepository");
 const offerLetterService = require("./offerLetterService");
+const offerLegalEntityService = require("./offerLegalEntityService");
 const { writeEnterpriseAudit, userContext } = require("./enterpriseAuditService");
 const offerApprovalWorkflowService = require("./offerApprovalWorkflowService");
 const {
@@ -702,6 +703,15 @@ async function createOffer(pool, payload, req) {
   const validityDays = platformConfig?.modules?.find((item) => item.key === "offer_management")
     ?.settings?.default_validity_days || 7;
 
+  const legalEntityRecordId = String(
+    context.legal_entity_record_id ?? payload.legal_entity_record_id ?? ""
+  ).trim();
+
+  await offerLegalEntityService.assertLegalEntityEligibleForNewOffer(
+    pool,
+    legalEntityRecordId
+  );
+
   const ruleEval = await evaluateOfferRules(pool, {
     offered_salary_lpa: offeredCtc / 100000,
     approved_budget_lpa: approvedBudget / 100000,
@@ -759,8 +769,9 @@ async function createOffer(pool, payload, req) {
       business_unit, employment_type, approved_budget, offered_ctc, variance_amount, variance_pct,
       currency, offer_status, workflow_instance_id, validity_days, valid_until,
       expected_joining_date, variable_pay, variable_pay_frequency, joining_bonus, joining_bonus_frequency,
+      legal_entity_record_id,
       created_by, modified_by, effective_from
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)`,
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33)`,
       [
         offerId,
         context.approved_position_id || null,
@@ -791,6 +802,7 @@ async function createOffer(pool, payload, req) {
         commercial.variable_pay_frequency,
         commercial.joining_bonus,
         commercial.joining_bonus_frequency,
+        legalEntityRecordId,
         user.name,
         user.name,
         new Date()

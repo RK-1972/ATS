@@ -53,22 +53,85 @@ function formatOfferCtc(amount) {
   });
 }
 
+function cleanAddressPart(value) {
+  const text = String(value ?? "").trim();
+  return text || "";
+}
+
+function formatRegisteredOfficeAddress(organizationRow) {
+  if (!organizationRow) {
+    return "";
+  }
+
+  const preset =
+    organizationRow.registered_office_address ||
+    organizationRow.registeredOfficeAddress;
+
+  if (preset) {
+    return String(preset).trim();
+  }
+
+  const lineParts = [
+    organizationRow.address_line_1,
+    organizationRow.address_line_2,
+    organizationRow.address_line_3
+  ]
+    .map(cleanAddressPart)
+    .filter(Boolean);
+
+  const localityParts = [
+    cleanAddressPart(organizationRow.address_city),
+    cleanAddressPart(organizationRow.address_state)
+  ].filter(Boolean);
+
+  let locality = localityParts.join(", ");
+  const postalCode = cleanAddressPart(organizationRow.address_postal_code);
+
+  if (postalCode) {
+    locality = locality ? `${locality} - ${postalCode}` : postalCode;
+  }
+
+  if (locality) {
+    lineParts.push(locality);
+  }
+
+  const country = cleanAddressPart(organizationRow.address_country);
+
+  if (country) {
+    lineParts.push(country);
+  }
+
+  return lineParts.join(", ");
+}
+
 function buildMergeData({ offerRow, organizationRow }) {
   const organizationName =
     organizationRow?.organization_name ||
     organizationRow?.company_name ||
-    "IGS Engineering Quality";
+    "Optalynx India Pvt Ltd";
 
   return {
     ORGANIZATION: {
-      NAME: organizationName
+      NAME: organizationName,
+      RegisteredOfficeAddress: formatRegisteredOfficeAddress(organizationRow)
+    },
+    Signatory: {
+      FullName:
+        organizationRow?.signatory_full_name ||
+        organizationRow?.signatoryFullName ||
+        "",
+      Designation:
+        organizationRow?.signatory_designation ||
+        organizationRow?.signatoryDesignation ||
+        ""
     },
     Candidate: {
       Name: offerRow?.candidate_name || ""
     },
     Offer: {
       Designation: offerRow?.position_title || "",
-      JoiningDate: formatOfferDate(offerRow?.valid_until),
+      OfferDate: formatOfferDate(offerRow?.created_on),
+      JoiningDate: formatOfferDate(offerRow?.expected_joining_date),
       AnnualCTC: formatOfferCtc(offerRow?.offered_ctc)
     }
   };

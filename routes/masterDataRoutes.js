@@ -1,5 +1,6 @@
 const masterDataService = require("../services/masterDataService");
 const skillsMasterDataService = require("../services/skillsMasterDataService");
+const { registerLegalEntityProfileRoutes } = require("./legalEntityProfileRoutes");
 
 function isSkillsEntity(entityType) {
   return entityType === skillsMasterDataService.SKILLS_ENTITY;
@@ -14,6 +15,8 @@ function handleError(res, error) {
 
 function registerMasterDataRoutes(app, pool, verifyToken, verifyAdmin) {
   const guard = [verifyToken, verifyAdmin];
+
+  registerLegalEntityProfileRoutes(app, pool, verifyToken, verifyAdmin);
 
   app.get("/api/v1/master", verifyToken, async (req, res) => {
     try {
