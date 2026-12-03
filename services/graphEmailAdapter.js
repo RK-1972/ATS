@@ -82,5 +82,6 @@ async function sendTransactionalEmail(message = {}) {
 }
 
 module.exports = {
-  sendTransactionalEmail
+  sendTransactionalEmail,
+  getGraphToken
 };

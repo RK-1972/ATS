@@ -1,9 +1,6 @@
 "use strict";
 
-const {
-  loadLegalEntityByRecordId,
-  isEligibleLegalEntity
-} = require("./offerLegalEntityService");
+const offerLegalEntityService = require("./offerLegalEntityService");
 
 function resolveInterviewCommunicationsLegalEntityRecordId(platformConfig) {
   const interviewModule = (platformConfig?.modules || []).find(
@@ -22,27 +19,44 @@ async function resolveInterviewInvitationBranding(pool, platformConfig) {
 
   if (!recordId) {
     return {
-      ok: false,
-      reason: "missing_config",
-      recordId: null
+      branded: false,
+      organizationName: null,
+      recordId: null,
+      brandingReason: "missing_config"
     };
   }
 
-  const entity = await loadLegalEntityByRecordId(pool, recordId);
+  try {
+    const entity = await offerLegalEntityService.loadLegalEntityByRecordId(pool, recordId);
 
-  if (!isEligibleLegalEntity(entity)) {
+    if (!offerLegalEntityService.isEligibleLegalEntity(entity)) {
+      return {
+        branded: false,
+        organizationName: null,
+        recordId,
+        brandingReason: "invalid_legal_entity"
+      };
+    }
+
     return {
-      ok: false,
-      reason: "invalid_legal_entity",
-      recordId
+      branded: true,
+      organizationName: entity.registeredLegalName || entity.code || null,
+      recordId: entity.recordId,
+      brandingReason: "configured"
+    };
+  } catch (error) {
+    console.warn(
+      "[interviewInvitationBranding] legal entity lookup failed:",
+      error.message
+    );
+
+    return {
+      branded: false,
+      organizationName: null,
+      recordId,
+      brandingReason: "lookup_failed"
     };
   }
-
-  return {
-    ok: true,
-    organizationName: entity.registeredLegalName || entity.code,
-    recordId: entity.recordId
-  };
 }
 
 module.exports = {

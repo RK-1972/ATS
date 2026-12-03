@@ -104,6 +104,11 @@ const BELL_OUTCOMES = {
     category: "interviewScheduled",
     route: "/interviewer"
   },
+  interview_calendar_sync_failed: {
+    title: "Interview Calendar Sync Failed",
+    category: "interviewScheduled",
+    route: "/interview-schedule"
+  },
   feedback_submitted: {
     title: "Interview Feedback Submitted",
     category: "feedback",

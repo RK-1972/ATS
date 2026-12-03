@@ -13,6 +13,7 @@ function buildInvitationActionUrl(rawToken) {
 function buildCandidateInvitationEmailHtml({
   candidateName,
   organizationName,
+  branded,
   roundType,
   interviewDate,
   interviewTime,
@@ -22,7 +23,27 @@ function buildCandidateInvitationEmailHtml({
 }) {
   const dateLabel = formatInterviewDateLabel(interviewDate);
   const timeLabel = formatInterviewTimeLabel(interviewTime);
-  const org = organizationName || "OPTALYNX";
+  const useBranded =
+    branded === true
+    && String(organizationName || "").trim().length > 0;
+  const org = String(organizationName || "").trim();
+  const greeting = useBranded
+    ? `<p>Greetings from ${org}.</p>`
+    : "";
+  const intro = useBranded
+    ? `
+    <p>
+      Thank you for your interest in the opportunity with us.
+      Your interview has been scheduled as per the details below.
+    </p>`
+    : `
+    <p>
+      Thank you for your interest in this opportunity.
+      Your interview has been scheduled as detailed below.
+    </p>`;
+  const signature = useBranded
+    ? `<p>Regards,<br/>Talent Acquisition Team<br/>${org}</p>`
+    : `<p>Regards,<br/>Talent Acquisition Team</p>`;
 
   const teamsSection = teamsLink
     ? `
@@ -35,11 +56,8 @@ function buildCandidateInvitationEmailHtml({
 
   return `
     <p>Dear ${candidateName || "Candidate"},</p>
-    <p>Greetings from ${org}.</p>
-    <p>
-      Thank you for your interest in the opportunity with us.
-      Your interview has been scheduled as per the details below.
-    </p>
+    ${greeting}
+    ${intro}
     <h3>Interview Details</h3>
     <table border="1" cellpadding="8" cellspacing="0" style="border-collapse: collapse;">
       <tr><td><b>Interview Round</b></td><td>${roundType || ""}</td></tr>
@@ -60,7 +78,7 @@ function buildCandidateInvitationEmailHtml({
     <p>Accept: ${acceptUrl}</p>
     <p>Request reschedule: ${rescheduleUrl}</p>
     <p>We wish you all the very best for your interview.</p>
-    <p>Regards,<br/>Talent Acquisition Team<br/>${org}</p>
+    ${signature}
   `;
 }
 

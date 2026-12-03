@@ -233,6 +233,8 @@ function mapInterviewRow(row) {
     interviewStatus: row.interview_status,
     workflowInstanceId: row.workflow_instance_id,
     meetingLink: row.meeting_link,
+    teamsEventId: row.teams_event_id,
+    teamsCalendarOrganizer: row.teams_calendar_organizer_email,
     feedbackSubmitted: row.feedback_submitted,
     finalOutcome: row.final_outcome,
     remarks: row.remarks,
@@ -669,7 +671,15 @@ async function scheduleInterview(pool, payload, req) {
   return runScheduleMutations(pool);
 }
 
-async function linkLegacySchedule(pool, interviewId, scheduleId, meetingLink, teamsEventId, req) {
+async function linkLegacySchedule(
+  pool,
+  interviewId,
+  scheduleId,
+  meetingLink,
+  teamsEventId,
+  req,
+  teamsCalendarOrganizer = null
+) {
   await pool.query(
     `UPDATE im_interviews
      SET schedule_id = $1, meeting_link = $2, teams_event_id = $3, modified_on = NOW()
@@ -677,7 +687,79 @@ async function linkLegacySchedule(pool, interviewId, scheduleId, meetingLink, te
     [scheduleId, meetingLink || null, teamsEventId || null, interviewId]
   );
 
+  if (teamsEventId && teamsCalendarOrganizer) {
+    try {
+      const interviewGraphCalendarService = require("./interviewGraphCalendarService");
+      await interviewGraphCalendarService.persistCalendarOrganizerMailbox(
+        pool,
+        interviewId,
+        teamsCalendarOrganizer
+      );
+    } catch (organizerError) {
+      console.warn("[interview calendar] persist organizer:", organizerError.message);
+    }
+  }
+
   return getInterview(pool, interviewId);
+}
+
+async function recordCalendarSyncDiagnostic(pool, interview, calendarSync, req, triggerAction) {
+  if (!calendarSync || calendarSync.ok || calendarSync.skipped) {
+    return;
+  }
+
+  const user = userContext(req);
+
+  try {
+    await recordInterviewHistory(
+      pool,
+      interview.interviewId,
+      "InterviewCalendarSyncFailed",
+      user.name,
+      interview.interviewStatus,
+      interview.interviewStatus,
+      calendarSync.userMessage || calendarSync.error || "Calendar sync failed",
+      {
+        calendar_sync: calendarSync,
+        trigger: triggerAction
+      }
+    );
+  } catch (historyError) {
+    console.error("[interview calendar] history diagnostic:", historyError.message);
+  }
+
+  try {
+    await writeEnterpriseAudit(pool, {
+      eventType: "InterviewCalendarSyncFailed",
+      module: "Interview Management",
+      entity: "Interview",
+      entityId: interview.interviewId,
+      action: `Calendar sync failed after interview ${triggerAction}`,
+      userName: user.name,
+      userRole: user.role,
+      metadata: calendarSync
+    });
+  } catch (auditError) {
+    console.error("[interview calendar] audit diagnostic:", auditError.message);
+  }
+}
+
+async function notifyInterviewCalendarSyncBell(pool, interview, calendarSync, triggerAction) {
+  try {
+    const interviewNotificationService = require("./interviewNotificationService");
+    if (!interviewNotificationService.shouldNotifyCalendarSyncBell(calendarSync)) {
+      return;
+    }
+
+    await interviewNotificationService.notifyInterviewCalendarSyncFailed(
+      pool,
+      interview.interviewId,
+      calendarSync,
+      triggerAction
+    );
+  } catch (bellError) {
+    console.error("[interview calendar] bell diagnostic:", bellError.message);
+  }
 }
 
 async function resolveActiveInterviewPanelRow(pool, interviewerId) {
@@ -775,9 +857,6 @@ async function scheduleInterviewCanonical(pool, body, req, helpers = {}) {
       teamsLink = meeting?.joinUrl || meeting?.teamsLink || null;
       teamsEventId = meeting?.eventId || meeting?.teamsEventId || null;
 
-      const recruiterEmail = req.user?.email_id || null;
-      const interviewNotificationService = require("./interviewNotificationService");
-
     } catch (teamsError) {
       console.warn("Teams meeting skipped:", teamsError.message);
     }
@@ -815,8 +894,20 @@ async function scheduleInterviewCanonical(pool, body, req, helpers = {}) {
       legacyScheduleRow.schedule_id,
       teamsLink,
       teamsEventId,
-      req
+      req,
+      teamsEventId ? req.user?.email_id || null : null
     );
+  } else if (teamsEventId && req.user?.email_id) {
+    try {
+      const interviewGraphCalendarService = require("./interviewGraphCalendarService");
+      await interviewGraphCalendarService.persistCalendarOrganizerMailbox(
+        pool,
+        enterprise.interviewId,
+        req.user.email_id
+      );
+    } catch (organizerError) {
+      console.warn("[interview calendar] persist organizer:", organizerError.message);
+    }
   }
 
   try {
@@ -1249,6 +1340,20 @@ async function rescheduleInterview(pool, interviewId, payload, req) {
     await runRescheduleMutations(pool);
   }
 
+  const interviewGraphCalendarService = require("./interviewGraphCalendarService");
+  const calendarSync = await interviewGraphCalendarService.syncCalendarAfterReschedule(
+    pool,
+    {
+      interviewId: interview.interviewId,
+      interviewDate,
+      interviewTime,
+      teamsEventId: row.teams_event_id,
+      teamsCalendarOrganizer: row.teams_calendar_organizer_email
+    }
+  );
+  await recordCalendarSyncDiagnostic(pool, interview, calendarSync, req, "reschedule");
+  await notifyInterviewCalendarSyncBell(pool, interview, calendarSync, "reschedule");
+
   try {
     const interviewNotificationService = require("./interviewNotificationService");
     await interviewNotificationService.notifyInterviewParticipants(pool, {
@@ -1273,7 +1378,8 @@ async function rescheduleInterview(pool, interviewId, payload, req) {
 
   return {
     interview: await getInterview(pool, interview.interviewId),
-    toastMessage: "Interview rescheduled successfully."
+    toastMessage: "Interview rescheduled successfully.",
+    calendarSync
   };
 }
 
@@ -1388,6 +1494,18 @@ async function cancelInterview(pool, interviewId, payload, req, options = {}) {
     client.release();
   }
 
+  const interviewGraphCalendarService = require("./interviewGraphCalendarService");
+  const calendarSync = await interviewGraphCalendarService.syncCalendarAfterCancel(
+    pool,
+    {
+      interviewId: interview.interviewId,
+      teamsEventId: row.teams_event_id,
+      teamsCalendarOrganizer: row.teams_calendar_organizer_email
+    }
+  );
+  await recordCalendarSyncDiagnostic(pool, interview, calendarSync, req, "cancel");
+  await notifyInterviewCalendarSyncBell(pool, interview, calendarSync, "cancel");
+
   try {
     const interviewNotificationService = require("./interviewNotificationService");
     await interviewNotificationService.notifyInterviewParticipants(pool, {
@@ -1401,7 +1519,8 @@ async function cancelInterview(pool, interviewId, payload, req, options = {}) {
 
   return {
     interview: await getInterview(pool, interview.interviewId),
-    toastMessage: "Interview cancelled successfully."
+    toastMessage: "Interview cancelled successfully.",
+    calendarSync
   };
 }
 

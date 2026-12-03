@@ -405,6 +405,116 @@ function formatInterviewSlot(row) {
   return [dateLabel, timeLabel].filter(Boolean).join(" ");
 }
 
+async function listInterviewBellRecipientCodes(pool, interviewId, actorEmployeeCode) {
+  const codes = new Set();
+
+  for (const code of await listInterviewEmployeeRecipients(pool, interviewId, null)) {
+    codes.add(code);
+  }
+
+  try {
+    const createdByResult = await pool.query(
+      `SELECT created_by FROM im_interviews WHERE interview_id = $1`,
+      [String(interviewId || "").trim()]
+    );
+    const bellNotificationService = require("./bellNotificationService");
+    const creatorCode = await bellNotificationService.resolveActiveEmployeeCode(
+      pool,
+      createdByResult.rows[0]?.created_by
+    );
+
+    if (creatorCode) {
+      codes.add(creatorCode);
+    }
+  } catch (error) {
+    console.error(
+      "[interviewNotificationService] creator recipient lookup failed:",
+      error.message
+    );
+  }
+
+  const actor = String(actorEmployeeCode || "").trim();
+  if (actor) {
+    codes.delete(actor);
+  }
+
+  return [...codes];
+}
+
+function buildInterviewBellCorrelationId(outcomeKey, interviewId, recipientCode, context = {}) {
+  const base = `${outcomeKey}-bell-${interviewId}-${recipientCode}`;
+
+  if (outcomeKey === "interview_rescheduled") {
+    const slot = String(context.slot || "").replace(/\s+/g, "-");
+    return slot ? `${base}-${slot}` : base;
+  }
+
+  if (outcomeKey === "interview_calendar_sync_failed") {
+    const trigger = String(context.syncTrigger || "sync").trim();
+    const slot = String(context.slot || "").replace(/\s+/g, "-");
+    const syncReason = String(context.syncReason || "").trim();
+    return syncReason
+      ? `${base}-${trigger}-${syncReason}${slot ? `-${slot}` : ""}`
+      : `${base}-${trigger}${slot ? `-${slot}` : ""}`;
+  }
+
+  return base;
+}
+
+const CALENDAR_SYNC_BELL_SKIP_REASONS = new Set([
+  "missing_organizer_mailbox",
+  "organizer_column_missing"
+]);
+
+function shouldNotifyCalendarSyncBell(calendarSync) {
+  if (!calendarSync || calendarSync.ok) {
+    return false;
+  }
+
+  if (calendarSync.skipped) {
+    return CALENDAR_SYNC_BELL_SKIP_REASONS.has(String(calendarSync.reason || ""));
+  }
+
+  return true;
+}
+
+function buildInterviewBellMessage(outcomeKey, context) {
+  const candidateName = context.candidateName || "the candidate";
+  const roundType = context.roundType || "Interview";
+  const slotSuffix = context.slot ? ` for ${context.slot}` : "";
+  const slotReschedule = context.slot ? ` to ${context.slot}` : "";
+
+  switch (outcomeKey) {
+    case "interview_scheduled":
+      return `${roundType} with ${candidateName} was scheduled${slotSuffix}.`;
+    case "interview_rescheduled":
+      return `${roundType} with ${candidateName} was rescheduled${slotReschedule}.`;
+    case "interview_cancelled":
+      return context.slot
+        ? `${roundType} with ${candidateName} was cancelled (scheduled ${context.slot}).`
+        : `${roundType} with ${candidateName} was cancelled.`;
+    case "interview_calendar_sync_failed":
+      return (
+        context.detail
+        || "Microsoft calendar could not be updated for this interview."
+      );
+    default:
+      return `${roundType} with ${candidateName} was updated.`;
+  }
+}
+
+function resolveInterviewBellRoute(recipientCode, creatorEmployeeCode, defaultRoute) {
+  if (
+    creatorEmployeeCode
+    && recipientCode === creatorEmployeeCode
+    && defaultRoute === "/interviewer"
+  ) {
+    return "/interview-schedule";
+  }
+
+  return defaultRoute;
+}
+
 async function listInterviewEmployeeRecipients(pool, interviewId, actorEmployeeCode) {
   const codes = new Set();
   const normalizedInterviewId = String(interviewId || "").trim();
@@ -488,6 +598,8 @@ async function loadInterviewBellContext(pool, interviewId) {
     scheduleId: row.schedule_id || null,
     createdBy: row.created_by || null,
     candidateName,
+    interviewDate: row.interview_date,
+    interviewTime: row.interview_time,
     slot: formatInterviewSlot(row)
   };
 }
@@ -498,8 +610,7 @@ async function loadInterviewBellContext(pool, interviewId) {
  */
 async function notifyInterviewParticipants(pool, {
   interviewId,
-  outcomeKey,
-  actorEmployeeCode
+  outcomeKey
 }) {
   const bellNotificationService = require("./bellNotificationService");
   const context = await loadInterviewBellContext(pool, interviewId);
@@ -508,23 +619,140 @@ async function notifyInterviewParticipants(pool, {
     return { skipped: true, reason: "interview_not_found" };
   }
 
-  const recipients = await listInterviewEmployeeRecipients(
-    pool,
-    interviewId,
-    actorEmployeeCode
-  );
+  const recipients = await listInterviewBellRecipientCodes(pool, interviewId, null);
 
   if (!recipients.length) {
     return { skipped: true, reason: "no_employee_recipients", deliveries: [] };
   }
 
-  const verb = outcomeKey === "interview_rescheduled"
-    ? "rescheduled"
-    : outcomeKey === "interview_cancelled"
-      ? "cancelled"
-      : "scheduled";
-  const slotLabel = context.slot ? ` on ${context.slot}` : "";
-  const message = `${context.roundType} with ${context.candidateName} was ${verb}${slotLabel}.`;
+  const creatorCode = await bellNotificationService.resolveActiveEmployeeCode(
+    pool,
+    context.createdBy
+  );
+  const spec = bellNotificationService.BELL_OUTCOMES?.[outcomeKey] || {};
+  const message = buildInterviewBellMessage(outcomeKey, context);
+  const deliveries = [];
+
+  for (const recipient of recipients) {
+    deliveries.push(
+      await bellNotificationService.notifyOutcome(pool, outcomeKey, {
+        recipientEmployeeCode: recipient,
+        correlationId: buildInterviewBellCorrelationId(
+          outcomeKey,
+          context.interviewId,
+          recipient,
+          context
+        ),
+        message,
+        route: resolveInterviewBellRoute(
+          recipient,
+          creatorCode,
+          spec.route || "/interviewer"
+        ),
+        routeState: { interviewId: context.interviewId },
+        context: {
+          interview_id: context.interviewId,
+          document_number: context.interviewId,
+          candidate_name: context.candidateName,
+          round_type: context.roundType,
+          interview_date: context.interviewDate || null,
+          interview_time: context.interviewTime || null
+        }
+      })
+    );
+  }
+
+  return { skipped: false, deliveries };
+}
+
+async function notifyInterviewCalendarSyncFailed(
+  pool,
+  interviewId,
+  calendarSync,
+  triggerAction
+) {
+  const bellNotificationService = require("./bellNotificationService");
+  const context = await loadInterviewBellContext(pool, interviewId);
+
+  if (!context || !shouldNotifyCalendarSyncBell(calendarSync)) {
+    return { skipped: true, reason: "nothing_to_notify" };
+  }
+
+  const recipients = await listInterviewBellRecipientCodes(pool, interviewId, null);
+
+  if (!recipients.length) {
+    return { skipped: true, reason: "no_employee_recipients", deliveries: [] };
+  }
+
+  const creatorCode = await bellNotificationService.resolveActiveEmployeeCode(
+    pool,
+    context.createdBy
+  );
+  const spec = bellNotificationService.BELL_OUTCOMES?.interview_calendar_sync_failed || {};
+  const detail = String(calendarSync.userMessage || calendarSync.error || "").trim();
+  const syncLead = calendarSync.skipped
+    ? `Microsoft calendar synchronisation was not completed after ${triggerAction}.`
+    : `Microsoft calendar could not be updated after ${triggerAction}.`;
+  const message = buildInterviewBellMessage("interview_calendar_sync_failed", {
+    ...context,
+    detail: detail ? `${syncLead} ${detail}` : syncLead
+  });
+  const deliveries = [];
+
+  for (const recipient of recipients) {
+    deliveries.push(
+      await bellNotificationService.notifyOutcome(pool, "interview_calendar_sync_failed", {
+        recipientEmployeeCode: recipient,
+        correlationId: buildInterviewBellCorrelationId(
+          "interview_calendar_sync_failed",
+          context.interviewId,
+          recipient,
+          {
+            ...context,
+            syncTrigger: triggerAction,
+            syncReason: calendarSync.reason || calendarSync.action || "sync"
+          }
+        ),
+        message,
+        route: resolveInterviewBellRoute(
+          recipient,
+          creatorCode,
+          spec.route || "/interview-schedule"
+        ),
+        routeState: { interviewId: context.interviewId },
+        context: {
+          interview_id: context.interviewId,
+          document_number: context.interviewId,
+          calendar_sync: calendarSync
+        }
+      })
+    );
+  }
+
+  return { skipped: false, deliveries };
+}
+
+async function notifyCandidateInterviewResponse(pool, interviewId, outcomeKey, verbPhrase) {
+  const bellNotificationService = require("./bellNotificationService");
+  const context = await loadInterviewBellContext(pool, interviewId);
+
+  if (!context) {
+    return { skipped: true, reason: "interview_not_found" };
+  }
+
+  const recipients = await listInterviewBellRecipientCodes(pool, interviewId, null);
+
+  if (!recipients.length) {
+    return { skipped: true, reason: "no_employee_recipients", deliveries: [] };
+  }
+
+  const creatorCode = await bellNotificationService.resolveActiveEmployeeCode(
+    pool,
+    context.createdBy
+  );
+  const spec = bellNotificationService.BELL_OUTCOMES?.[outcomeKey] || {};
+  const slotLabel = context.slot ? ` (${context.slot})` : "";
+  const message = `${context.candidateName} ${verbPhrase} for ${context.roundType}${slotLabel}.`;
   const deliveries = [];
 
   for (const recipient of recipients) {
@@ -533,6 +761,12 @@ async function notifyInterviewParticipants(pool, {
         recipientEmployeeCode: recipient,
         correlationId: `${outcomeKey}-bell-${context.interviewId}-${recipient}`,
         message,
+        route: resolveInterviewBellRoute(
+          recipient,
+          creatorCode,
+          spec.route || "/interview-schedule"
+        ),
+        routeState: { interviewId: context.interviewId },
         context: {
           interview_id: context.interviewId,
           document_number: context.interviewId,
@@ -606,7 +840,14 @@ module.exports = {
   notifyInterviewScheduled,
   notifyInterviewCancelledOfferHold,
   notifyInterviewParticipants,
+  notifyInterviewCalendarSyncFailed,
+  notifyCandidateInterviewResponse,
   notifyFeedbackSubmitted,
   listInterviewEmployeeRecipients,
+  listInterviewBellRecipientCodes,
+  buildInterviewBellCorrelationId,
+  buildInterviewBellMessage,
+  shouldNotifyCalendarSyncBell,
+  CALENDAR_SYNC_BELL_SKIP_REASONS,
   shouldAttemptEmailDelivery
 };

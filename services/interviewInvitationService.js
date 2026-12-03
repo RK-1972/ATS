@@ -115,26 +115,15 @@ async function notifyRecruiterInvitationFailure(pool, interviewId, reason) {
   }
 }
 
-async function notifyRecruiterCandidateResponse(pool, interviewId, outcomeKey, message) {
+async function notifyRecruiterCandidateResponse(pool, interviewId, outcomeKey, verbPhrase) {
   try {
-    const bellNotificationService = require("./bellNotificationService");
-    const row = await pool.query(
-      `SELECT created_by, round_type FROM im_interviews WHERE interview_id = $1`,
-      [interviewId]
+    const interviewNotificationService = require("./interviewNotificationService");
+    await interviewNotificationService.notifyCandidateInterviewResponse(
+      pool,
+      interviewId,
+      outcomeKey,
+      verbPhrase
     );
-    const creator = row.rows[0]?.created_by;
-    const recipient = await bellNotificationService.resolveActiveEmployeeCode(pool, creator);
-
-    if (!recipient) {
-      return;
-    }
-
-    await bellNotificationService.notifyOutcome(pool, outcomeKey, {
-      recipientEmployeeCode: recipient,
-      correlationId: `${outcomeKey}-${interviewId}`,
-      message,
-      context: { interview_id: interviewId, round_type: row.rows[0]?.round_type }
-    });
   } catch (error) {
     console.error("[interviewInvitation] candidate response bell failed:", error.message);
   }
@@ -164,19 +153,6 @@ async function sendCandidateInvitationEmail(pool, context) {
     return { skipped: true, reason: "missing_candidate_contact" };
   }
 
-  const platformConfig = await loadPlatformConfig(pool);
-  const branding = await brandingService.resolveInterviewInvitationBranding(pool, platformConfig);
-
-  if (!branding.ok) {
-    await notifyRecruiterInvitationFailure(
-      pool,
-      interviewId,
-      branding.reason === "missing_config" ? "branding not configured" : "invalid legal entity"
-    );
-
-    return { skipped: true, reason: branding.reason };
-  }
-
   const interviewNotificationService = require("./interviewNotificationService");
   if (!(await interviewNotificationService.shouldAttemptEmailDelivery(pool))) {
     await notifyRecruiterInvitationFailure(
@@ -187,6 +163,12 @@ async function sendCandidateInvitationEmail(pool, context) {
 
     return { skipped: true, reason: "email_channel_disabled" };
   }
+
+  const platformConfig = await loadPlatformConfig(pool);
+  const branding = await brandingService.resolveInterviewInvitationBranding(
+    pool,
+    platformConfig
+  );
 
   let links;
   try {
@@ -214,6 +196,7 @@ async function sendCandidateInvitationEmail(pool, context) {
   const html = interviewScheduleEmailService.buildCandidateInvitationEmailHtml({
     candidateName,
     organizationName: branding.organizationName,
+    branded: branding.branded === true,
     roundType,
     interviewDate,
     interviewTime,
@@ -512,12 +495,7 @@ async function confirmInvitation(pool, rawToken, confirm) {
       ? "candidate_interview_accepted"
       : "candidate_reschedule_requested";
 
-  await notifyRecruiterCandidateResponse(
-    pool,
-    row.interview_id,
-    outcomeKey,
-    `The candidate ${verb}.`
-  );
+  await notifyRecruiterCandidateResponse(pool, row.interview_id, outcomeKey, verb);
 
   return {
     success: true,

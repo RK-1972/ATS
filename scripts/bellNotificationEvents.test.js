@@ -445,6 +445,7 @@ describe("bellNotificationService", () => {
     assert.equal(outcomes.interview_scheduled.title, "Interview Scheduled");
     assert.equal(outcomes.interview_rescheduled.title, "Interview Rescheduled");
     assert.equal(outcomes.interview_cancelled.title, "Interview Cancelled");
+    assert.equal(outcomes.interview_calendar_sync_failed.title, "Interview Calendar Sync Failed");
     assert.equal(outcomes.ownership_approved.title, "Ownership Request Approved");
     assert.equal(outcomes.ownership_rejected.title, "Ownership Request Rejected");
     assert.equal(outcomes.requisition_assigned.title, "Requisition Assigned");
@@ -507,25 +508,145 @@ describe("interview bell recipients", () => {
     });
   }
 
-  it("notifies panel employees except the actor and does not send email", async () => {
+  it("notifies recruiter, interviewers and panel members without excluding the actor", async () => {
+    sendCalls.length = 0;
     const result = await interviewNotificationService.notifyInterviewParticipants(
       interviewExecutor(),
       {
         interviewId: "INT-1",
-        outcomeKey: "interview_scheduled",
-        actorEmployeeCode: "EMP-ACTOR"
+        outcomeKey: "interview_scheduled"
       }
     );
 
     assert.equal(result.skipped, false);
-    assert.equal(sendCalls.length, 1);
-    assert.equal(sendCalls[0].recipient, "EMP-PANEL");
-    assert.equal(sendCalls[0].channel, "in_app");
-    assert.equal(sendCalls[0].event, "interview_scheduled");
-    assert.equal(sendCalls[0].correlationId, "interview_scheduled-bell-INT-1-EMP-PANEL");
-    assert.equal(sendCalls[0].payload.title, "Interview Scheduled");
-    assert.match(sendCalls[0].payload.message, /Ada Lovelace/);
-    assert.equal(sendCalls[0].payload.route, "/interviewer");
+    const recipients = [...new Set(sendCalls.map((call) => call.recipient))].sort();
+    assert.deepEqual(recipients, ["EMP-ACTOR", "EMP-PANEL", "EMP-REC"]);
+    const panelCall = sendCalls.find((call) => call.recipient === "EMP-PANEL");
+    const recruiterCall = sendCalls.find((call) => call.recipient === "EMP-REC");
+    assert.equal(panelCall.payload.title, "Interview Scheduled");
+    assert.equal(panelCall.payload.route, "/interviewer");
+    assert.equal(recruiterCall.payload.route, "/interview-schedule");
+    assert.equal(
+      sendCalls.filter((call) => call.recipient === "EMP-REC").length,
+      1
+    );
+  });
+
+  it("includes the acting recruiter on reschedule and cancellation bells", async () => {
+    sendCalls.length = 0;
+    await interviewNotificationService.notifyInterviewParticipants(
+      interviewExecutor(),
+      {
+        interviewId: "INT-1",
+        outcomeKey: "interview_rescheduled"
+      }
+    );
+
+    const recipients = [...new Set(sendCalls.map((call) => call.recipient))];
+    assert.ok(recipients.includes("EMP-REC"));
+    assert.ok(recipients.includes("EMP-PANEL"));
+  });
+
+  it("includes updated slot in reschedule bell messages and correlation ids", async () => {
+    sendCalls.length = 0;
+    await interviewNotificationService.notifyInterviewParticipants(
+      interviewExecutor(),
+      {
+        interviewId: "INT-1",
+        outcomeKey: "interview_rescheduled"
+      }
+    );
+
+    assert.equal(sendCalls.length, 3);
+    for (const call of sendCalls) {
+      assert.equal(call.event, "interview_rescheduled");
+      assert.match(call.payload.message, /rescheduled to/);
+      assert.match(call.correlationId, /interview_rescheduled-bell-INT-1-/);
+    }
+  });
+
+  it("notifies recruiter and panel for candidate interview acceptance", async () => {
+    sendCalls.length = 0;
+    await interviewNotificationService.notifyCandidateInterviewResponse(
+      interviewExecutor(),
+      "INT-1",
+      "candidate_interview_accepted",
+      "accepted the interview invitation"
+    );
+
+    const recipients = [...new Set(sendCalls.map((call) => call.recipient))].sort();
+    assert.ok(recipients.includes("EMP-PANEL"));
+    assert.ok(recipients.includes("EMP-REC"));
+    assert.ok(
+      sendCalls.every(
+        (call) =>
+          call.event === "candidate_interview_accepted"
+          && call.payload.title === "Candidate Accepted Interview"
+      )
+    );
+    const correlationIds = new Set(sendCalls.map((call) => call.correlationId));
+    assert.equal(correlationIds.size, sendCalls.length);
+  });
+
+  it("notifies recruiter and panel when calendar sync fails", async () => {
+    sendCalls.length = 0;
+    await interviewNotificationService.notifyInterviewCalendarSyncFailed(
+      interviewExecutor(),
+      "INT-1",
+      {
+        ok: false,
+        userMessage: "OPTALYNX was updated, but Microsoft calendar synchronisation failed."
+      },
+      "reschedule"
+    );
+
+    const recipients = [...new Set(sendCalls.map((call) => call.recipient))];
+    assert.ok(recipients.length >= 2);
+    assert.ok(
+      sendCalls.every((call) => call.event === "interview_calendar_sync_failed")
+    );
+    assert.match(sendCalls[0].payload.message, /could not be updated/);
+  });
+
+  it("notifies recruiter and panel when calendar sync is skipped for missing organizer", async () => {
+    sendCalls.length = 0;
+    await interviewNotificationService.notifyInterviewCalendarSyncFailed(
+      interviewExecutor(),
+      "INT-1",
+      {
+        skipped: true,
+        ok: false,
+        reason: "missing_organizer_mailbox",
+        userMessage: "Calendar was not updated because the original organizer mailbox is not recorded."
+      },
+      "reschedule"
+    );
+
+    const recipients = [...new Set(sendCalls.map((call) => call.recipient))];
+    assert.ok(recipients.includes("EMP-REC"));
+    assert.ok(recipients.includes("EMP-PANEL"));
+    assert.ok(
+      sendCalls.every((call) => call.event === "interview_calendar_sync_failed")
+    );
+    assert.match(sendCalls[0].payload.message, /synchronisation was not completed/);
+    assert.doesNotMatch(sendCalls[0].payload.message, /was updated for the organizer/i);
+  });
+
+  it("does not generate calendar bells when sync is skipped for other reasons", async () => {
+    sendCalls.length = 0;
+    const result = await interviewNotificationService.notifyInterviewCalendarSyncFailed(
+      interviewExecutor(),
+      "INT-1",
+      {
+        skipped: true,
+        ok: false,
+        reason: "no_teams_event_id"
+      },
+      "reschedule"
+    );
+
+    assert.equal(result.skipped, true);
+    assert.equal(sendCalls.length, 0);
   });
 
   it("notifies the interview creator when a different person submits feedback", async () => {
