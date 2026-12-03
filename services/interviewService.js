@@ -238,7 +238,10 @@ function mapInterviewRow(row) {
     remarks: row.remarks,
     cancelledAt: row.cancelled_at,
     cancelledBy: row.cancelled_by,
-    cancellationReason: row.cancellation_reason
+    cancellationReason: row.cancellation_reason,
+    candidateResponseStatus: row.candidate_response_status,
+    candidateResponseAt: row.candidate_response_at,
+    invitationVersion: row.invitation_version
   };
 }
 
@@ -775,29 +778,6 @@ async function scheduleInterviewCanonical(pool, body, req, helpers = {}) {
       const recruiterEmail = req.user?.email_id || null;
       const interviewNotificationService = require("./interviewNotificationService");
 
-      if (
-        helpers.sendInterviewEmail
-        && candidateEmail
-        && candidateName
-        && recruiterEmail
-      ) {
-        await interviewNotificationService.notifyInterviewScheduled(
-          pool,
-          {
-            interviewId: enterprise.interviewId,
-            candidateEmail,
-            candidateName,
-            roundType: body.round_type,
-            interviewDate: body.interview_date,
-            interviewTime: body.interview_time,
-            teamsLink,
-            recruiterEmail,
-            mapId: body.map_id,
-            reqId: body.req_id
-          },
-          { deliverInterviewEmail: helpers.sendInterviewEmail }
-        );
-      }
     } catch (teamsError) {
       console.warn("Teams meeting skipped:", teamsError.message);
     }
@@ -848,6 +828,26 @@ async function scheduleInterviewCanonical(pool, body, req, helpers = {}) {
     });
   } catch (bellError) {
     console.error("[interview bell] schedule:", bellError.message);
+  }
+
+  try {
+    const candidateContact = await loadCandidateContactForInterviewMap(
+      pool,
+      body.map_id
+    );
+    const interviewInvitationService = require("./interviewInvitationService");
+    await interviewInvitationService.afterInterviewScheduled(pool, {
+      interviewId: enterprise.interviewId,
+      mapId: body.map_id,
+      reqId: body.req_id,
+      roundType: body.round_type,
+      interviewDate: body.interview_date,
+      interviewTime: body.interview_time,
+      teamsLink,
+      recruiterEmail: req.user?.email_id || null
+    });
+  } catch (invitationError) {
+    console.error("[interview invitation] post-schedule:", invitationError.message);
   }
 
   return {
@@ -1258,6 +1258,17 @@ async function rescheduleInterview(pool, interviewId, payload, req) {
     });
   } catch (bellError) {
     console.error("[interview bell] reschedule:", bellError.message);
+  }
+
+  try {
+    const interviewInvitationService = require("./interviewInvitationService");
+    await interviewInvitationService.afterInterviewRescheduled(
+      pool,
+      interview.interviewId,
+      req.user?.email_id || null
+    );
+  } catch (invitationError) {
+    console.error("[interview invitation] post-reschedule:", invitationError.message);
   }
 
   return {

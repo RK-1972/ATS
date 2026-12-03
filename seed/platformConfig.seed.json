@@ -43,7 +43,8 @@
       "policies": 2,
       "settings": {
         "auto_teams_link": true,
-        "feedback_reminder_hours": 24
+        "feedback_reminder_hours": 24,
+        "communications_legal_entity_record_id": null
       }
     },
     {

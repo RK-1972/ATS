@@ -36,8 +36,15 @@ function clearInterviewCancelledEmailDeliverer() {
   interviewCancelledEmailDelivererOverride = null;
 }
 
-function buildInterviewScheduledCorrelationId(interviewId) {
-  return `interview-scheduled-${String(interviewId || "").trim()}`;
+function buildInterviewScheduledCorrelationId(interviewId, invitationVersion) {
+  const base = `interview-scheduled-${String(interviewId || "").trim()}`;
+  const version = Number(invitationVersion);
+
+  if (Number.isFinite(version) && version > 0) {
+    return `${base}-v${version}`;
+  }
+
+  return base;
 }
 
 function buildOfferHoldCancelCorrelationId(holdId, interviewId, recipientEmail) {
@@ -164,7 +171,10 @@ async function notifyInterviewScheduled(
     teamsLink,
     recruiterEmail,
     mapId,
-    reqId
+    reqId,
+    invitationVersion,
+    emailHtml,
+    emailSubject
   },
   { deliverInterviewEmail } = {}
 ) {
@@ -173,12 +183,15 @@ async function notifyInterviewScheduled(
   const normalizedRecruiterEmail = String(recruiterEmail || "").trim();
   const normalizedCandidateName = String(candidateName || "").trim();
 
+  const hasBrandedHtml = Boolean(String(emailHtml || "").trim());
+
   if (
-    typeof deliverInterviewEmail !== "function"
-    || !normalizedInterviewId
+    !normalizedInterviewId
     || !recipientEmail
     || !normalizedCandidateName
-    || !normalizedRecruiterEmail
+    || (!hasBrandedHtml && typeof deliverInterviewEmail !== "function")
+    || (!hasBrandedHtml && !normalizedRecruiterEmail)
+    || (hasBrandedHtml && !normalizedRecruiterEmail)
   ) {
     return { skipped: true, reason: "missing_required_fields" };
   }
@@ -187,21 +200,38 @@ async function notifyInterviewScheduled(
     return { skipped: true, reason: "email_channel_disabled" };
   }
 
+  const correlationId = buildInterviewScheduledCorrelationId(
+    normalizedInterviewId,
+    invitationVersion
+  );
+
   const result = await notificationService.send(pool, {
     event: INTERVIEW_NOTIFICATION_EVENTS.INTERVIEW_SCHEDULED,
     recipient: recipientEmail,
     channel: NOTIFICATION_CHANNELS.EMAIL,
     templateKey: INTERVIEW_NOTIFICATION_TEMPLATES.INTERVIEW_SCHEDULED,
-    correlationId: buildInterviewScheduledCorrelationId(normalizedInterviewId),
+    correlationId,
     payload: {
       interview_id: normalizedInterviewId,
       map_id: mapId != null ? Number(mapId) : null,
       req_id: reqId != null ? Number(reqId) : null,
       round_type: roundType,
       interview_date: interviewDate,
-      interview_time: interviewTime
+      interview_time: interviewTime,
+      invitation_version: invitationVersion || null
     },
     deliver: async () => {
+      if (emailHtml) {
+        const { sendTransactionalEmail } = require("./graphEmailAdapter");
+        await sendTransactionalEmail({
+          to: recipientEmail,
+          subject: emailSubject || `Interview Scheduled - ${roundType || "Interview"}`,
+          html: emailHtml,
+          senderMailbox: normalizedRecruiterEmail
+        });
+        return;
+      }
+
       await executeInterviewEmail(
         deliverInterviewEmail,
         recipientEmail,
@@ -565,6 +595,8 @@ async function notifyFeedbackSubmitted(pool, {
 module.exports = {
   INTERVIEW_NOTIFICATION_EVENTS,
   INTERVIEW_NOTIFICATION_TEMPLATES,
+  formatInterviewDateLabel,
+  formatInterviewTimeLabel,
   buildInterviewScheduledCorrelationId,
   buildOfferHoldCancelCorrelationId,
   setInterviewEmailDeliverer,
@@ -575,5 +607,6 @@ module.exports = {
   notifyInterviewCancelledOfferHold,
   notifyInterviewParticipants,
   notifyFeedbackSubmitted,
-  listInterviewEmployeeRecipients
+  listInterviewEmployeeRecipients,
+  shouldAttemptEmailDelivery
 };

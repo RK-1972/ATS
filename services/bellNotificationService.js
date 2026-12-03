@@ -84,6 +84,21 @@ const BELL_OUTCOMES = {
     category: "interviewScheduled",
     route: "/interviewer"
   },
+  candidate_interview_accepted: {
+    title: "Candidate Accepted Interview",
+    category: "interviewScheduled",
+    route: "/interview-schedule"
+  },
+  candidate_reschedule_requested: {
+    title: "Candidate Requested Reschedule",
+    category: "interviewScheduled",
+    route: "/interview-schedule"
+  },
+  interview_invitation_email_failed: {
+    title: "Interview Invitation Email Failed",
+    category: "interviewScheduled",
+    route: "/interview-schedule"
+  },
   interview_cancelled: {
     title: "Interview Cancelled",
     category: "interviewScheduled",

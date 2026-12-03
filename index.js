@@ -7478,6 +7478,10 @@ registerTalentIntelligenceRoutes(app, pool, verifyToken, {
 registerTaskRoutes(app, pool, verifyToken);
 const { registerCopilotRoutes } = require("./routes/copilotRoutes");
 registerCopilotRoutes(app, pool, verifyToken);
+const {
+  registerPublicInterviewInvitationRoutes
+} = require("./routes/publicInterviewInvitationRoutes");
+registerPublicInterviewInvitationRoutes(app, pool);
 registerInterviewRoutes(app, pool, verifyToken, {
   createInterviewMeeting,
   sendInterviewEmail

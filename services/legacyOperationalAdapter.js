@@ -456,6 +456,8 @@ async function listEnterpriseInterviewSchedulesForLegacyApi(pool, recruiterCode)
       i.feedback_submitted,
       i.meeting_link,
       i.remarks,
+      i.candidate_response_status,
+      i.candidate_response_at,
       i.created_on
     FROM im_interviews i
     INNER JOIN rm_candidate_mappings crm ON crm.map_id = i.map_id
