@@ -6,6 +6,7 @@
 
 const workAssignmentService = require("./workAssignmentService");
 const { resolveWorkspaceFlagsFromAssignments } = require("./workspaceResolverService");
+const { assertCanReleaseOfferToCandidatePortal } = require("./offerCandidatePortalReleaseAuth");
 
 const OFFER_WORKSPACE_FLAG = "showOfferWorkspace";
 const DENIED_MESSAGE =
@@ -127,6 +128,28 @@ function requireOfferWorkspace(pool) {
   };
 }
 
+async function assertCanAccessOfferWorkspaceOrReleaseOffer(pool, req) {
+  if (await hasOfferWorkspaceAccess(pool, req)) {
+    return;
+  }
+
+  await assertCanReleaseOfferToCandidatePortal(pool, req);
+}
+
+function requireOfferWorkspaceOrReleaseOffer(pool) {
+  return async function offerWorkspaceOrReleaseMiddleware(req, res, next) {
+    try {
+      await assertCanAccessOfferWorkspaceOrReleaseOffer(pool, req);
+      next();
+    } catch (error) {
+      res.status(error.status || 403).json({
+        success: false,
+        message: error.message || "Enterprise Access Denied."
+      });
+    }
+  };
+}
+
 const SUBMIT_CLARIFICATION_DENIED_MESSAGE =
   "Enterprise Access Denied. Only the original offer requestor may submit clarification.";
 
@@ -174,7 +197,9 @@ module.exports = {
   OFFER_WORKSPACE_FLAG,
   hasOfferWorkspaceAccess,
   assertCanAccessOfferWorkspace,
+  assertCanAccessOfferWorkspaceOrReleaseOffer,
   requireOfferWorkspace,
+  requireOfferWorkspaceOrReleaseOffer,
   assertCanWriteOfferRecord,
   assertCanSubmitOfferClarification,
   isAdminUser,

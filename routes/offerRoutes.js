@@ -7,7 +7,10 @@ const {
   searchPortalReleaseEligibleOffers,
   releaseOfferToCandidatePortal
 } = require("../services/offerCandidatePortalReleaseService");
-const { requireOfferWorkspace } = require("../services/offerCapabilityAuth");
+const {
+  requireOfferWorkspace,
+  requireOfferWorkspaceOrReleaseOffer
+} = require("../services/offerCapabilityAuth");
 const {
   requireReleaseOfferToCandidatePortal
 } = require("../services/offerCandidatePortalReleaseAuth");
@@ -22,13 +25,14 @@ function handleError(res, error) {
 
 function registerOfferRoutes(app, pool, verifyToken, verifyAdmin) {
   const offerGuard = [verifyToken, requireOfferWorkspace(pool)];
+  const offerOrReleaseGuard = [verifyToken, requireOfferWorkspaceOrReleaseOffer(pool)];
   const releaseOfferPortalGuard = [
     verifyToken,
     requireReleaseOfferToCandidatePortal(pool)
   ];
   const adminGuard = [verifyToken, verifyAdmin];
 
-  app.get("/api/v1/offers", offerGuard, async (req, res) => {
+  app.get("/api/v1/offers", offerOrReleaseGuard, async (req, res) => {
     try {
       const bundle = await offerManagementService.getOfferBundle(pool, req);
       res.json(bundle);
@@ -194,7 +198,7 @@ function registerOfferRoutes(app, pool, verifyToken, verifyAdmin) {
 
   app.get(
     "/api/v1/offers/:offerId/candidate-acceptance-record",
-    offerGuard,
+    offerOrReleaseGuard,
     async (req, res) => {
       try {
         const file = await offerManagementService.downloadCandidateAcceptanceAcknowledgement(

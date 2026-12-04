@@ -275,7 +275,55 @@ async function listScopedOfferRows(pool, req) {
     [displayName, employeeCode]
   );
 
-  return result.rows;
+  let rows = result.rows;
+
+  const { hasReleaseOfferAssignment } = require("./offerCandidatePortalReleaseAuth");
+
+  if (!isAdminUser(req) && (await hasReleaseOfferAssignment(pool, req))) {
+    const { GENERATED_LETTER_STATUS } = require("../repositories/offerLetterRepository");
+    const releaseScope = await pool.query(
+      `SELECT DISTINCT o.*
+       FROM om_offers o
+       INNER JOIN om_offer_letters ol
+         ON ol.offer_id = o.offer_id
+        AND ol.status = $1
+       INNER JOIN om_offer_acceptance a ON a.offer_id = o.offer_id
+       WHERE a.acceptance_pdf_object_key IS NOT NULL
+         AND TRIM(a.acceptance_pdf_object_key) <> ''
+       ORDER BY o.created_on DESC`,
+      [GENERATED_LETTER_STATUS]
+    );
+
+    const byId = new Map(rows.map((row) => [String(row.offer_id), row]));
+    releaseScope.rows.forEach((row) => {
+      const key = String(row.offer_id);
+      if (!byId.has(key)) {
+        byId.set(key, row);
+      }
+    });
+    rows = Array.from(byId.values()).sort(
+      (left, right) =>
+        new Date(right.created_on || 0).getTime() - new Date(left.created_on || 0).getTime()
+    );
+  }
+
+  return rows;
+}
+
+async function assertCanDownloadCandidateAcceptanceAcknowledgement(pool, req, offerId) {
+  try {
+    await assertOfferReadAccess(pool, req, offerId);
+    return;
+  } catch (readError) {
+    if (readError.status !== 403) {
+      throw readError;
+    }
+  }
+
+  const {
+    assertReleaseOfferHolderCanAccessPortalAcceptanceRecord
+  } = require("./offerCandidatePortalReleaseAuth");
+  await assertReleaseOfferHolderCanAccessPortalAcceptanceRecord(pool, req, offerId);
 }
 
 async function assertOfferReadAccess(pool, req, offerId) {
@@ -2091,7 +2139,7 @@ async function declineOfferFromCandidatePortal(pool, offerId, candidateContext) 
 }
 
 async function downloadCandidateAcceptanceAcknowledgement(pool, offerId, req) {
-  await assertOfferReadAccess(pool, req, offerId);
+  await assertCanDownloadCandidateAcceptanceAcknowledgement(pool, req, offerId);
 
   const result = await pool.query(
     `SELECT acceptance_pdf_object_key, response_channel, accepted_on
@@ -2968,6 +3016,7 @@ module.exports = {
   getOfferRowForApprovalResponse,
   listScopedOfferRows,
   assertOfferReadAccess,
+  assertCanDownloadCandidateAcceptanceAcknowledgement,
   createOffer,
   submitOffer,
   approveOffer,
