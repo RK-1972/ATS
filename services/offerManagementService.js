@@ -610,6 +610,38 @@ async function getOfferBundle(pool, req) {
     });
   }
 
+  if (offerIds.length) {
+    const acceptanceResult = await pool.query(
+      `SELECT
+         offer_id,
+         response_status,
+         response_channel,
+         acceptance_pdf_object_key,
+         accepted_on
+       FROM om_offer_acceptance
+       WHERE offer_id = ANY($1::varchar[])`,
+      [offerIds]
+    );
+    const acceptanceMap = new Map(
+      acceptanceResult.rows.map((row) => [row.offer_id, row])
+    );
+
+    offers.forEach((offer) => {
+      const acceptance = acceptanceMap.get(offer.offerId);
+
+      if (!acceptance) {
+        return;
+      }
+
+      offer.candidateAcceptanceRecordAvailable = Boolean(
+        acceptance.acceptance_pdf_object_key
+      );
+      offer.candidateAcceptanceAcceptedOn = acceptance.accepted_on || null;
+      offer.candidateAcceptanceChannel = acceptance.response_channel || null;
+      offer.candidateAcceptanceStatus = acceptance.response_status || null;
+    });
+  }
+
   return {
     offers,
     approvals: approvals.rows,
@@ -1654,6 +1686,440 @@ async function acceptOffer(pool, offerId, req) {
   };
 }
 
+async function acceptOfferFromCandidatePortal(
+  pool,
+  offerId,
+  candidateContext,
+  { signatureImage }
+) {
+  const {
+    buildAcceptanceStatement,
+    parseSignatureImageInput,
+    isSignatureBufferBlank,
+    buildAcceptanceAcknowledgementPdf,
+    persistAcceptanceArtifacts
+  } = require("./offerAcceptanceAcknowledgementService");
+
+  const normalizedOfferId = String(offerId || "").trim();
+  const candidateId = Number(candidateContext?.candidate_id);
+  const portalEmail = String(candidateContext?.email_id || "").trim();
+  const portalFullName = String(candidateContext?.full_name || "").trim();
+  const respondedBy =
+    portalFullName || portalEmail || `candidate_portal:${candidateId}`;
+
+  if (!normalizedOfferId || !Number.isFinite(candidateId)) {
+    throw httpError("Invalid candidate session.", 401);
+  }
+
+  const signatureBuffer = parseSignatureImageInput(signatureImage);
+
+  if (isSignatureBufferBlank(signatureBuffer)) {
+    throw httpError("Please sign in the signature area.", 400);
+  }
+
+  const {
+    assertRequisitionOpenForRecruiting,
+    assertNoDuplicateAcceptedOffer,
+    assertReservedCapacityAvailable,
+    lockRequisitionForUpdate
+  } = require("./requisitionFulfillmentService");
+
+  const client = await pool.connect();
+  let acceptanceStatement = null;
+  let acceptancePdfObjectKey = null;
+  let signatureObjectKey = null;
+  let acceptedOn = null;
+  let positionTitle = null;
+  let candidateName = null;
+  let expectedJoiningDate = null;
+
+  try {
+    await client.query("BEGIN");
+
+    const offerLock = await client.query(
+      `SELECT o.*, c.first_name, c.last_name,
+              a.response_status, a.acceptance_pdf_object_key
+       FROM om_offers o
+       LEFT JOIN cand_mstr c ON c.candidate_id = o.candidate_id
+       LEFT JOIN om_offer_acceptance a ON a.offer_id = o.offer_id
+       WHERE o.offer_id = $1
+         AND o.candidate_id = $2
+       FOR UPDATE OF o`,
+      [normalizedOfferId, candidateId]
+    );
+
+    if (!offerLock.rows[0]) {
+      throw httpError("Offer not found.", 404);
+    }
+
+    const lockedOffer = offerLock.rows[0];
+
+    if (String(lockedOffer.response_status || "").trim() === "Accepted") {
+      throw httpError("This offer has already been accepted.", 409);
+    }
+
+    if (lockedOffer.offer_status !== "Released") {
+      throw httpError("Only released offers can be accepted.", 400);
+    }
+
+    if (!lockedOffer.requisition_code) {
+      throw httpError("Offer must be linked to a requisition before acceptance.", 400);
+    }
+
+    const letterResult = await client.query(
+      `SELECT status FROM om_offer_letters WHERE offer_id = $1 LIMIT 1`,
+      [normalizedOfferId]
+    );
+
+    const {
+      GENERATED_LETTER_STATUS
+    } = require("../repositories/offerLetterRepository");
+
+    if (letterResult.rows[0]?.status !== GENERATED_LETTER_STATUS) {
+      throw httpError("Offer letter must be generated before acceptance.", 400);
+    }
+
+    const requisition = await lockRequisitionForUpdate(
+      client,
+      lockedOffer.requisition_code
+    );
+
+    assertRequisitionOpenForRecruiting(requisition);
+
+    await assertNoDuplicateAcceptedOffer(
+      client,
+      lockedOffer.requisition_code,
+      lockedOffer.candidate_id,
+      normalizedOfferId
+    );
+
+    await assertReservedCapacityAvailable(client, requisition, normalizedOfferId);
+
+    candidateName =
+      portalFullName ||
+      [lockedOffer.first_name, lockedOffer.last_name].filter(Boolean).join(" ").trim() ||
+      lockedOffer.candidate_name ||
+      "Candidate";
+    positionTitle = lockedOffer.position_title || "the offered position";
+    expectedJoiningDate = lockedOffer.expected_joining_date;
+    acceptanceStatement = buildAcceptanceStatement(candidateName, positionTitle);
+    acceptedOn = new Date();
+
+    const acceptancePdfBuffer = await buildAcceptanceAcknowledgementPdf({
+      acceptanceStatement,
+      candidateName,
+      positionTitle,
+      offerId: normalizedOfferId,
+      joiningDate: expectedJoiningDate,
+      acceptedOn,
+      signaturePngBuffer: signatureBuffer
+    });
+
+    const artifactKeys = await persistAcceptanceArtifacts({
+      offerId: normalizedOfferId,
+      signaturePngBuffer: signatureBuffer,
+      acceptancePdfBuffer
+    });
+
+    signatureObjectKey = artifactKeys.signatureObjectKey;
+    acceptancePdfObjectKey = artifactKeys.acceptancePdfObjectKey;
+
+    await client.query(
+      `UPDATE om_offers
+       SET offer_status = 'Accepted', modified_by = $1, modified_on = NOW()
+       WHERE offer_id = $2`,
+      [respondedBy, normalizedOfferId]
+    );
+
+    const acceptanceUpdate = await client.query(
+      `UPDATE om_offer_acceptance
+       SET
+         response_status = 'Accepted',
+         accepted_on = $1,
+         responded_by = $2,
+         response_channel = 'Candidate Portal',
+         acceptance_statement = $3,
+         signature_object_key = $4,
+         acceptance_pdf_object_key = $5
+       WHERE offer_id = $6`,
+      [
+        acceptedOn,
+        respondedBy,
+        acceptanceStatement,
+        signatureObjectKey,
+        acceptancePdfObjectKey,
+        normalizedOfferId
+      ]
+    );
+
+    if (!acceptanceUpdate.rowCount) {
+      throw httpError(
+        "Offer acceptance record could not be updated. Please contact support.",
+        500
+      );
+    }
+
+    await client.query("COMMIT");
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch (_rollbackError) {
+      // preserve original
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  const portalReq = {
+    user: {
+      full_name: respondedBy,
+      email_id: portalEmail,
+      role_name: "Candidate"
+    }
+  };
+
+  const followUpTasks = (await taskService.listInbox(pool, { module: "Offer Management" }))
+    .filter(
+      (item) =>
+        item.businessObjectId === normalizedOfferId &&
+        item.taskType === "Follow-up Acceptance"
+    );
+
+  for (const task of followUpTasks) {
+    await taskService.completeTask(pool, task.taskId, portalReq, "Offer accepted via portal");
+  }
+
+  await recordOfferHistory(
+    pool,
+    normalizedOfferId,
+    "OfferAccepted",
+    respondedBy,
+    "Candidate",
+    "Released",
+    "Accepted",
+    null,
+    {
+      response_channel: "Candidate Portal",
+      portal_account_id: candidateContext?.portal_account_id || null,
+      candidate_id: candidateId,
+      acceptance_pdf_object_key: acceptancePdfObjectKey,
+      signature_object_key: signatureObjectKey
+    }
+  );
+
+  await writeEnterpriseAudit(pool, {
+    eventType: "OfferAccepted",
+    module: "Offer Management",
+    entity: "Offer",
+    entityId: normalizedOfferId,
+    action: "Candidate accepted offer via portal acknowledgement",
+    userName: respondedBy,
+    userRole: "Candidate",
+    metadata: {
+      response_channel: "Candidate Portal",
+      portal_account_id: candidateContext?.portal_account_id || null,
+      acceptance_pdf_object_key: acceptancePdfObjectKey
+    }
+  });
+
+  return {
+    offer_id: normalizedOfferId,
+    offer_status: "Accepted",
+    acceptance_statement: acceptanceStatement,
+    accepted_on: acceptedOn,
+    toastMessage: "Offer accepted successfully."
+  };
+}
+
+async function declineOfferFromCandidatePortal(pool, offerId, candidateContext) {
+  const normalizedOfferId = String(offerId || "").trim();
+  const candidateId = Number(candidateContext?.candidate_id);
+  const portalEmail = String(candidateContext?.email_id || "").trim();
+  const portalFullName = String(candidateContext?.full_name || "").trim();
+  const respondedBy =
+    portalFullName || portalEmail || `candidate_portal:${candidateId}`;
+
+  if (!normalizedOfferId || !Number.isFinite(candidateId)) {
+    throw httpError("Invalid candidate session.", 401);
+  }
+
+  const client = await pool.connect();
+  let workflowInstanceId = null;
+  let previousOfferStatus = "Released";
+
+  try {
+    await client.query("BEGIN");
+
+    const offerLock = await client.query(
+      `SELECT o.*, a.response_status
+       FROM om_offers o
+       LEFT JOIN om_offer_acceptance a ON a.offer_id = o.offer_id
+       WHERE o.offer_id = $1
+         AND o.candidate_id = $2
+       FOR UPDATE OF o`,
+      [normalizedOfferId, candidateId]
+    );
+
+    if (!offerLock.rows[0]) {
+      throw httpError("Offer not found.", 404);
+    }
+
+    const lockedOffer = offerLock.rows[0];
+    const responseStatus = String(lockedOffer.response_status || "").trim();
+
+    if (responseStatus === "Accepted") {
+      throw httpError("This offer has already been accepted.", 409);
+    }
+
+    if (responseStatus === "Declined") {
+      throw httpError("This offer has already been declined.", 409);
+    }
+
+    if (lockedOffer.offer_status !== "Released") {
+      throw httpError("Only released offers can be declined.", 400);
+    }
+
+    const letterResult = await client.query(
+      `SELECT status FROM om_offer_letters WHERE offer_id = $1 LIMIT 1`,
+      [normalizedOfferId]
+    );
+
+    const {
+      GENERATED_LETTER_STATUS
+    } = require("../repositories/offerLetterRepository");
+
+    if (letterResult.rows[0]?.status !== GENERATED_LETTER_STATUS) {
+      throw httpError("Offer letter must be generated before declining.", 400);
+    }
+
+    previousOfferStatus = lockedOffer.offer_status;
+    workflowInstanceId = lockedOffer.workflow_instance_id || null;
+    const declinedOn = new Date();
+
+    await client.query(
+      `UPDATE om_offers
+       SET offer_status = 'Declined', modified_by = $1, modified_on = NOW()
+       WHERE offer_id = $2`,
+      [respondedBy, normalizedOfferId]
+    );
+
+    const acceptanceUpdate = await client.query(
+      `UPDATE om_offer_acceptance
+       SET
+         response_status = 'Declined',
+         declined_on = $1,
+         decline_reason = $2,
+         responded_by = $3,
+         response_channel = 'Candidate Portal'
+       WHERE offer_id = $4`,
+      [declinedOn, null, respondedBy, normalizedOfferId]
+    );
+
+    if (!acceptanceUpdate.rowCount) {
+      throw httpError(
+        "Offer acceptance record could not be updated. Please contact support.",
+        500
+      );
+    }
+
+    await client.query("COMMIT");
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch (_rollbackError) {
+      // preserve original
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  const portalReq = {
+    user: {
+      full_name: respondedBy,
+      email_id: portalEmail,
+      role_name: "Candidate"
+    }
+  };
+
+  if (workflowInstanceId) {
+    await workflowService.advanceWorkflow(
+      pool,
+      workflowInstanceId,
+      "reject",
+      { stageKey: "released", actor: respondedBy, comment: null },
+      portalReq
+    );
+  }
+
+  await recordOfferHistory(
+    pool,
+    normalizedOfferId,
+    "OfferRejected",
+    respondedBy,
+    "Candidate",
+    previousOfferStatus,
+    "Declined",
+    null,
+    {
+      response_channel: "Candidate Portal",
+      portal_account_id: candidateContext?.portal_account_id || null,
+      candidate_id: candidateId
+    }
+  );
+
+  await writeEnterpriseAudit(pool, {
+    eventType: "OfferRejected",
+    module: "Offer Management",
+    entity: "Offer",
+    entityId: normalizedOfferId,
+    action: "Candidate declined offer via portal",
+    userName: respondedBy,
+    userRole: "Candidate",
+    metadata: {
+      response_channel: "Candidate Portal",
+      portal_account_id: candidateContext?.portal_account_id || null
+    }
+  });
+
+  return {
+    offer_id: normalizedOfferId,
+    offer_status: "Declined",
+    toastMessage: "Offer declined."
+  };
+}
+
+async function downloadCandidateAcceptanceAcknowledgement(pool, offerId, req) {
+  await assertOfferReadAccess(pool, req, offerId);
+
+  const result = await pool.query(
+    `SELECT acceptance_pdf_object_key, response_channel, accepted_on
+     FROM om_offer_acceptance
+     WHERE offer_id = $1
+     LIMIT 1`,
+    [offerId]
+  );
+
+  const row = result.rows[0];
+
+  if (!row?.acceptance_pdf_object_key) {
+    throw httpError("Acceptance acknowledgement is not available for this offer.", 404);
+  }
+
+  const {
+    downloadAcceptancePdfForOffer
+  } = require("./offerAcceptanceAcknowledgementService");
+
+  const file = await downloadAcceptancePdfForOffer(row.acceptance_pdf_object_key);
+
+  return {
+    buffer: file.buffer,
+    contentType: file.contentType,
+    fileName: `offer-acceptance-${offerId}.pdf`
+  };
+}
+
 async function rejectOffer(pool, offerId, reason, req) {
   const user = userContext(req);
   const offer = await getOffer(pool, offerId, req);
@@ -2509,6 +2975,9 @@ module.exports = {
   reviseOffer,
   releaseOffer,
   acceptOffer,
+  acceptOfferFromCandidatePortal,
+  declineOfferFromCandidatePortal,
+  downloadCandidateAcceptanceAcknowledgement,
   rejectOffer,
   withdrawOffer,
   correctAndResubmitPendingApproval,

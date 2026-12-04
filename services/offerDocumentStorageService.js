@@ -5,6 +5,7 @@ const {
 } = require("./objectStorageClient");
 
 const PDF_MIME = "application/pdf";
+const PNG_MIME = "image/png";
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -80,11 +81,59 @@ async function downloadOfferLetterPdf(objectKey) {
   };
 }
 
+async function storeOfferAcceptanceSignature(buffer, offerId) {
+  const objectKey = `offer-acceptances/${offerId}/${Date.now()}-signature.png`;
+
+  await createR2Client().send(
+    new PutObjectCommand({
+      Bucket: getObjectStorageBucket(),
+      Key: objectKey,
+      Body: buffer,
+      ContentType: PNG_MIME
+    })
+  );
+
+  return objectKey;
+}
+
+async function storeOfferAcceptancePdf(buffer, offerId) {
+  const objectKey = `offer-acceptances/${offerId}/${Date.now()}-acknowledgement.pdf`;
+
+  await createR2Client().send(
+    new PutObjectCommand({
+      Bucket: getObjectStorageBucket(),
+      Key: objectKey,
+      Body: buffer,
+      ContentType: PDF_MIME
+    })
+  );
+
+  return objectKey;
+}
+
+async function downloadOfferAcceptancePdf(objectKey) {
+  const response = await createR2Client().send(
+    new GetObjectCommand({
+      Bucket: getObjectStorageBucket(),
+      Key: objectKey
+    })
+  );
+
+  return {
+    buffer: await streamToBuffer(response.Body),
+    contentType: response.ContentType || PDF_MIME
+  };
+}
+
 module.exports = {
   storeOfferLetterDocx,
   storeOfferLetterPdf,
   downloadOfferLetterDocx,
   downloadOfferLetterPdf,
+  storeOfferAcceptanceSignature,
+  storeOfferAcceptancePdf,
+  downloadOfferAcceptancePdf,
   PDF_MIME,
+  PNG_MIME,
   DOCX_MIME
 };

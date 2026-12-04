@@ -204,7 +204,8 @@ function registerCandidatePortalRoutes(
     try {
       const data = await candidatePortalOfferService.listReleasedOffersForCandidate(
         pool,
-        getCandidateId(req)
+        getCandidateId(req),
+        req.candidate.full_name
       );
 
       return res.status(200).json({
@@ -229,7 +230,8 @@ function registerCandidatePortalRoutes(
         const data = await candidatePortalOfferService.getReleasedOfferForCandidate(
           pool,
           getCandidateId(req),
-          req.params.offerId
+          req.params.offerId,
+          req.candidate.full_name
         );
 
         return res.status(200).json({
@@ -242,6 +244,63 @@ function registerCandidatePortalRoutes(
         return res.status(error.status || 500).json({
           success: false,
           message: error.message || "Failed to load offer."
+        });
+      }
+    }
+  );
+
+  app.post(
+    "/candidate-portal/offers/:offerId/accept",
+    verifyCandidateToken,
+    async (req, res) => {
+      try {
+        const result =
+          await candidatePortalOfferService.acceptReleasedOfferForCandidate(
+            pool,
+            req.candidate,
+            req.params.offerId,
+            req.body || {}
+          );
+
+        return res.status(200).json({
+          success: true,
+          message: result.toastMessage || "Offer accepted successfully.",
+          data: result
+        });
+      } catch (error) {
+        console.error("[candidate-portal/offers/:offerId/accept]", error);
+
+        return res.status(error.status || 500).json({
+          success: false,
+          message: error.message || "Failed to accept offer."
+        });
+      }
+    }
+  );
+
+  app.post(
+    "/candidate-portal/offers/:offerId/decline",
+    verifyCandidateToken,
+    async (req, res) => {
+      try {
+        const result =
+          await candidatePortalOfferService.declineReleasedOfferForCandidate(
+            pool,
+            req.candidate,
+            req.params.offerId
+          );
+
+        return res.status(200).json({
+          success: true,
+          message: result.toastMessage || "Offer declined.",
+          data: result
+        });
+      } catch (error) {
+        console.error("[candidate-portal/offers/:offerId/decline]", error);
+
+        return res.status(error.status || 500).json({
+          success: false,
+          message: error.message || "Failed to decline offer."
         });
       }
     }

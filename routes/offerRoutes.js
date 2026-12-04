@@ -192,6 +192,38 @@ function registerOfferRoutes(app, pool, verifyToken, verifyAdmin) {
     }
   });
 
+  app.get(
+    "/api/v1/offers/:offerId/candidate-acceptance-record",
+    offerGuard,
+    async (req, res) => {
+      try {
+        const file = await offerManagementService.downloadCandidateAcceptanceAcknowledgement(
+          pool,
+          req.params.offerId,
+          req
+        );
+        const disposition =
+          req.query.download === "1" ? "attachment" : "inline";
+        const safeFileName = String(file.fileName || "offer-acceptance.pdf").replace(
+          /"/g,
+          ""
+        );
+
+        res.setHeader("Content-Type", file.contentType);
+        res.setHeader(
+          "Content-Disposition",
+          `${disposition}; filename="${safeFileName}"`
+        );
+        res.setHeader("Content-Length", file.buffer.length);
+        res.setHeader("Cache-Control", "private, no-store");
+
+        return res.status(200).send(file.buffer);
+      } catch (error) {
+        handleError(res, error);
+      }
+    }
+  );
+
   app.post("/api/v1/offers/:offerId/reject", offerGuard, async (req, res) => {
     try {
       const result = await offerManagementService.rejectOffer(

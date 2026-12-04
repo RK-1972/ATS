@@ -120,9 +120,12 @@ describe("searchPortalReleaseEligibleOffers", () => {
 });
 
 describe("candidatePortalOfferService visibility", () => {
-  it("lists only Released offers for owning candidate", async () => {
+  it("lists released and accepted offers for owning candidate", async () => {
     const pool = poolWithAssignments([], (sql, params) => {
-      if (String(sql).includes("FROM om_offers o") && String(sql).includes("Released")) {
+      if (
+        String(sql).includes("FROM om_offers o")
+        && String(sql).includes("offer_status IN")
+      ) {
         assert.equal(Number(params[0]), 5001);
         return {
           rows: [
@@ -132,7 +135,16 @@ describe("candidatePortalOfferService visibility", () => {
               position_title: "Engineer",
               offered_ctc: 1000000,
               currency: "INR",
-              offer_date: "2026-10-05"
+              offer_status: "Released",
+              expected_joining_date: "2026-11-01",
+              candidate_name: "Alex Example",
+              first_name: "Alex",
+              last_name: "Example",
+              offer_date: "2026-10-05",
+              response_status: "Pending",
+              accepted_on: null,
+              acceptance_statement: null,
+              acceptance_pdf_object_key: null
             }
           ]
         };
@@ -140,10 +152,12 @@ describe("candidatePortalOfferService visibility", () => {
       return { rows: [] };
     });
 
-    const rows = await listReleasedOffersForCandidate(pool, 5001);
+    const rows = await listReleasedOffersForCandidate(pool, 5001, "Alex Example");
     assert.equal(rows.length, 1);
     assert.equal(rows[0].position_title, "Engineer");
     assert.equal(rows[0].offer_date, "2026-10-05");
+    assert.equal(rows[0].can_accept, true);
+    assert.match(String(rows[0].acceptance_statement_preview || ""), /Alex Example/);
   });
 
   it("returns 404 when candidate does not own offer", async () => {
