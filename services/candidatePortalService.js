@@ -93,28 +93,6 @@ function createCandidatePortalService(pool) {
     return result.rows[0] || null;
   }
 
-  async function findCandidateByEmail(emailId) {
-    const result = await pool.query(
-      `
-      SELECT
-        candidate_id,
-        candidate_code,
-        first_name,
-        last_name,
-        email_id,
-        mobile_number,
-        candidate_status,
-        profile_completion
-      FROM cand_mstr
-      WHERE LOWER(email_id) = LOWER($1)
-      LIMIT 1
-      `,
-      [emailId]
-    );
-
-    return result.rows[0] || null;
-  }
-
   async function findPortalAccountByCandidateId(candidateId) {
     const result = await pool.query(
       `

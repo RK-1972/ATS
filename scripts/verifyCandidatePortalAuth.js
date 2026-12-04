@@ -123,11 +123,12 @@ async function verifyRegistrationFlow() {
   const service = createCandidatePortalService(pool);
   const uniqueSuffix = Date.now();
   const emailId = `portal.verify.${uniqueSuffix}@example.com`;
+  const mobileNumber = `98765${String(uniqueSuffix).slice(-5)}`;
   const password = "Verify1!Pass";
 
   const registerResult = await service.registerCandidateAccount({
     full_name: "Portal Verify User",
-    mobile_number: "9876543210",
+    mobile_number: mobileNumber,
     email_id: emailId,
     password,
     confirm_password: password
@@ -182,7 +183,7 @@ async function verifyRegistrationFlow() {
 
   const duplicateResult = await service.registerCandidateAccount({
     full_name: "Portal Verify User",
-    mobile_number: "9876543210",
+    mobile_number: mobileNumber,
     email_id: emailId,
     password,
     confirm_password: password
