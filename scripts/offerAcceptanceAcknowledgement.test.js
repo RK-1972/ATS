@@ -5,6 +5,10 @@ const {
   SIGNATURE_PDF_FIT_MAX_HEIGHT_PT,
   SIGNATURE_PDF_FIT_MAX_WIDTH_PT,
   buildAcceptanceStatement,
+  encodePngRgba,
+  findSignatureInkBounds,
+  computeSignaturePdfRenderSize,
+  trimSignaturePngForPdfRendering,
   parseSignatureImageInput,
   isSignatureBufferBlank,
   buildAcceptanceAcknowledgementPdf
@@ -63,8 +67,50 @@ describe("offerAcceptanceAcknowledgementService", () => {
   });
 
   it("uses the approved signature bounding box for PDF rendering", () => {
-    assert.equal(SIGNATURE_PDF_FIT_MAX_WIDTH_PT, 220);
-    assert.equal(SIGNATURE_PDF_FIT_MAX_HEIGHT_PT, 65);
+    assert.equal(SIGNATURE_PDF_FIT_MAX_WIDTH_PT, 150);
+    assert.equal(SIGNATURE_PDF_FIT_MAX_HEIGHT_PT, 45);
+  });
+
+  it("trims blank margins around visible ink before computing PDF fit size", async () => {
+    const width = 180;
+    const height = 80;
+    const rgba = Buffer.alloc(width * height * 4, 255);
+
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const offset = (y * width + x) * 4;
+        rgba[offset + 3] = 255;
+      }
+    }
+
+    for (let y = 28; y <= 44; y += 1) {
+      for (let x = 55; x <= 125; x += 1) {
+        const offset = (y * width + x) * 4;
+        rgba[offset] = 31;
+        rgba[offset + 1] = 59;
+        rgba[offset + 2] = 99;
+        rgba[offset + 3] = 255;
+      }
+    }
+
+    const sourcePng = encodePngRgba(rgba, width, height);
+    const bounds = findSignatureInkBounds(rgba, width, height);
+
+    assert.ok(bounds);
+    assert.ok(bounds.right - bounds.left < width - 20);
+    assert.ok(bounds.bottom - bounds.top < height - 20);
+
+    const trimmed = await trimSignaturePngForPdfRendering(sourcePng);
+
+    assert.equal(trimmed.trimmed, true);
+    assert.ok(trimmed.trimmedWidth < width);
+    assert.ok(trimmed.trimmedHeight < height);
+    assert.ok(trimmed.renderSize.widthPt <= SIGNATURE_PDF_FIT_MAX_WIDTH_PT);
+    assert.ok(trimmed.renderSize.heightPt <= SIGNATURE_PDF_FIT_MAX_HEIGHT_PT);
+    assert.equal(
+      computeSignaturePdfRenderSize(trimmed.trimmedWidth, trimmed.trimmedHeight).widthPt,
+      trimmed.renderSize.widthPt
+    );
   });
 
   it("builds a PDF acknowledgement containing metadata", async () => {
