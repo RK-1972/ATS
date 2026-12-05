@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const { describe, it } = require("node:test");
 
 const {
+  SIGNATURE_PDF_FIT_MAX_HEIGHT_PT,
+  SIGNATURE_PDF_FIT_MAX_WIDTH_PT,
   buildAcceptanceStatement,
   parseSignatureImageInput,
   isSignatureBufferBlank,
@@ -58,6 +60,11 @@ describe("offerAcceptanceAcknowledgementService", () => {
     const signatureBuffer = createSignaturePngBuffer();
 
     assert.equal(isSignatureBufferBlank(signatureBuffer), false);
+  });
+
+  it("uses the approved signature bounding box for PDF rendering", () => {
+    assert.equal(SIGNATURE_PDF_FIT_MAX_WIDTH_PT, 220);
+    assert.equal(SIGNATURE_PDF_FIT_MAX_HEIGHT_PT, 65);
   });
 
   it("builds a PDF acknowledgement containing metadata", async () => {

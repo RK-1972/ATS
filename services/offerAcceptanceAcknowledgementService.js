@@ -8,6 +8,10 @@ const offerDocumentStorageService = require("./offerDocumentStorageService");
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MIN_SIGNATURE_BYTES = 60;
 
+/** Max bounding box for signature image in generated acknowledgement PDF (points). */
+const SIGNATURE_PDF_FIT_MAX_WIDTH_PT = 220;
+const SIGNATURE_PDF_FIT_MAX_HEIGHT_PT = 65;
+
 function httpError(message, status = 400) {
   const error = new Error(message);
   error.status = status;
@@ -141,11 +145,8 @@ async function buildAcceptanceAcknowledgementPdf({
     doc.fontSize(10).text("Candidate signature:", { underline: true });
     doc.moveDown(0.5);
 
-    const maxWidth = 400;
-    const maxHeight = 120;
-
     doc.image(signaturePngBuffer, doc.x, doc.y, {
-      fit: [maxWidth, maxHeight],
+      fit: [SIGNATURE_PDF_FIT_MAX_WIDTH_PT, SIGNATURE_PDF_FIT_MAX_HEIGHT_PT],
       align: "left"
     });
 
@@ -191,6 +192,8 @@ async function downloadAcceptancePdfForOffer(acceptancePdfObjectKey) {
 }
 
 module.exports = {
+  SIGNATURE_PDF_FIT_MAX_WIDTH_PT,
+  SIGNATURE_PDF_FIT_MAX_HEIGHT_PT,
   buildAcceptanceStatement,
   formatDisplayDate,
   formatAcceptanceTimestamp,
