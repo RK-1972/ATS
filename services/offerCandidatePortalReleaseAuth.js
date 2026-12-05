@@ -52,9 +52,21 @@ async function assertCanReleaseOfferToCandidatePortal(pool, req) {
 const ACCEPTANCE_ACCESS_DENIED_MESSAGE =
   "Enterprise Access Denied. You are not authorized to access this offer.";
 
+const PORTAL_ACCEPTANCE_CHANNEL = "candidate portal";
+
+function isPortalAcceptancePdfRow(row) {
+  const key = row?.acceptance_pdf_object_key;
+  const channel = String(row?.response_channel || "").trim().toLowerCase();
+
+  return (
+    Boolean(key && String(key).trim())
+    && channel === PORTAL_ACCEPTANCE_CHANNEL
+  );
+}
+
 /**
  * RELEASE_OFFER holders may access portal-signed acceptance records for offers
- * that have a stored acknowledgement PDF (same letter-generation pipeline as portal release).
+ * that have a stored acknowledgement PDF from the candidate portal.
  */
 async function assertReleaseOfferHolderCanAccessPortalAcceptanceRecord(
   pool,
@@ -67,22 +79,15 @@ async function assertReleaseOfferHolderCanAccessPortalAcceptanceRecord(
     throw authError(ACCEPTANCE_ACCESS_DENIED_MESSAGE);
   }
 
-  const { GENERATED_LETTER_STATUS } = require("../repositories/offerLetterRepository");
   const result = await pool.query(
-    `SELECT o.offer_id
-     FROM om_offers o
-     INNER JOIN om_offer_letters ol
-       ON ol.offer_id = o.offer_id
-      AND ol.status = $2
-     INNER JOIN om_offer_acceptance a ON a.offer_id = o.offer_id
-     WHERE o.offer_id = $1
-       AND a.acceptance_pdf_object_key IS NOT NULL
-       AND TRIM(a.acceptance_pdf_object_key) <> ''
+    `SELECT acceptance_pdf_object_key, response_channel
+     FROM om_offer_acceptance
+     WHERE offer_id = $1
      LIMIT 1`,
-    [offerId, GENERATED_LETTER_STATUS]
+    [offerId]
   );
 
-  if (!result.rows[0]) {
+  if (!isPortalAcceptancePdfRow(result.rows[0])) {
     throw authError(ACCEPTANCE_ACCESS_DENIED_MESSAGE);
   }
 }
@@ -103,6 +108,8 @@ function requireReleaseOfferToCandidatePortal(pool) {
 
 module.exports = {
   RELEASE_OFFER_CODE,
+  PORTAL_ACCEPTANCE_CHANNEL,
+  isPortalAcceptancePdfRow,
   hasReleaseOfferAssignment,
   assertCanReleaseOfferToCandidatePortal,
   assertReleaseOfferHolderCanAccessPortalAcceptanceRecord,

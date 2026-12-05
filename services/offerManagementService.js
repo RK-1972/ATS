@@ -280,18 +280,16 @@ async function listScopedOfferRows(pool, req) {
   const { hasReleaseOfferAssignment } = require("./offerCandidatePortalReleaseAuth");
 
   if (!isAdminUser(req) && (await hasReleaseOfferAssignment(pool, req))) {
-    const { GENERATED_LETTER_STATUS } = require("../repositories/offerLetterRepository");
+    const { PORTAL_ACCEPTANCE_CHANNEL } = require("./offerCandidatePortalReleaseAuth");
     const releaseScope = await pool.query(
       `SELECT DISTINCT o.*
        FROM om_offers o
-       INNER JOIN om_offer_letters ol
-         ON ol.offer_id = o.offer_id
-        AND ol.status = $1
        INNER JOIN om_offer_acceptance a ON a.offer_id = o.offer_id
        WHERE a.acceptance_pdf_object_key IS NOT NULL
          AND TRIM(a.acceptance_pdf_object_key) <> ''
+         AND LOWER(TRIM(COALESCE(a.response_channel, ''))) = $1
        ORDER BY o.created_on DESC`,
-      [GENERATED_LETTER_STATUS]
+      [PORTAL_ACCEPTANCE_CHANNEL]
     );
 
     const byId = new Map(rows.map((row) => [String(row.offer_id), row]));
@@ -595,6 +593,12 @@ async function loadRecruitmentContext(pool, payload) {
 }
 
 async function getOfferBundle(pool, req) {
+  const { hasReleaseOfferAssignment } = require("./offerCandidatePortalReleaseAuth");
+  const includeReleaseOfferAcceptanceInMyRequests = await hasReleaseOfferAssignment(
+    pool,
+    req
+  );
+
   const offerRows = await listScopedOfferRows(pool, req);
   const offerIds = offerRows.map((row) => row.offer_id);
 
@@ -699,6 +703,9 @@ async function getOfferBundle(pool, req) {
       pendingApproval: offerRows.filter((row) => /pending/i.test(row.offer_status)).length,
       released: offerRows.filter((row) => row.offer_status === "Released").length,
       accepted: offerRows.filter((row) => row.offer_status === "Accepted").length
+    },
+    viewer: {
+      includeReleaseOfferAcceptanceInMyRequests
     }
   };
 }

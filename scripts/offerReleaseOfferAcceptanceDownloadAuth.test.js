@@ -9,7 +9,8 @@ const {
   assertCanDownloadCandidateAcceptanceAcknowledgement,
   downloadCandidateAcceptanceAcknowledgement
 } = require("../services/offerManagementService");
-const { GENERATED_LETTER_STATUS } = require("../repositories/offerLetterRepository");
+const { listScopedOfferRows } = require("../services/offerManagementService");
+const { PORTAL_ACCEPTANCE_CHANNEL } = require("../services/offerCandidatePortalReleaseAuth");
 
 const releaseAssignment = {
   is_active: true,
@@ -34,10 +35,16 @@ function poolWithReleaseAssignment(queryHandler) {
 describe("RELEASE_OFFER acceptance acknowledgement access", () => {
   it("allows release holder when portal acceptance PDF exists", async () => {
     const pool = poolWithReleaseAssignment((sql, params) => {
-      if (String(sql).includes("acceptance_pdf_object_key")) {
+      if (String(sql).includes("FROM om_offer_acceptance")) {
         assert.equal(params[0], "OFF-PORTAL-1");
-        assert.equal(params[1], GENERATED_LETTER_STATUS);
-        return { rows: [{ offer_id: "OFF-PORTAL-1" }] };
+        return {
+          rows: [
+            {
+              acceptance_pdf_object_key: "offer-acceptances/OFF-PORTAL-1/file.pdf",
+              response_channel: "Candidate Portal"
+            }
+          ]
+        };
       }
       return { rows: [] };
     });
@@ -66,8 +73,20 @@ describe("RELEASE_OFFER acceptance acknowledgement access", () => {
       if (String(sql).includes("FROM om_offers o") && String(sql).includes("rm_recruiter_assignments")) {
         return { rows: [] };
       }
-      if (String(sql).includes("acceptance_pdf_object_key")) {
-        return { rows: [{ offer_id: params[0] }] };
+      if (String(sql).includes("FROM om_offer_acceptance") && String(sql).includes("response_channel")) {
+        return {
+          rows: [
+            {
+              acceptance_pdf_object_key: "offer-acceptances/OFF-PORTAL-2/file.pdf",
+              response_channel: "Candidate Portal"
+            }
+          ]
+        };
+      }
+      if (String(sql).includes("LOWER(TRIM(COALESCE(a.response_channel")) {
+        return {
+          rows: [{ offer_id: "OFF-PORTAL-2", created_on: new Date("2026-12-01") }]
+        };
       }
       return { rows: [] };
     });
@@ -102,6 +121,32 @@ describe("RELEASE_OFFER acceptance acknowledgement access", () => {
         }),
       (error) => error.status === 404
     );
+  });
+
+  it("listScopedOfferRows merges portal-accepted offer OFF-2026-10254 for release holder", async () => {
+    const targetOffer = {
+      offer_id: "OFF-2026-10254",
+      created_on: new Date("2026-12-05T06:00:00Z"),
+      offer_status: "Accepted",
+      candidate_id: 1103
+    };
+
+    const pool = poolWithReleaseAssignment((sql, params) => {
+      if (String(sql).includes("rm_recruiter_assignments")) {
+        return { rows: [] };
+      }
+      if (String(sql).includes("LOWER(TRIM(COALESCE(a.response_channel")) {
+        assert.equal(params[0], PORTAL_ACCEPTANCE_CHANNEL);
+        return { rows: [targetOffer] };
+      }
+      return { rows: [] };
+    });
+
+    const rows = await listScopedOfferRows(pool, {
+      user: { employee_code: "SURESH01", role_name: "Recruiter", full_name: "Suresh Nayak" }
+    });
+
+    assert.ok(rows.some((row) => String(row.offer_id) === "OFF-2026-10254"));
   });
 
   it("denies users without scope or RELEASE_OFFER", async () => {
